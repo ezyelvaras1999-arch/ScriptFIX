@@ -14,13 +14,13 @@ uint32_t __fastcall RolloverUpdate(uintptr_t vm, uintptr_t /*edx*/, float ms) {
     const uint32_t result = ThisCall<uint32_t>(Addr(aVmUpdate), vm, ms);
     QueryPerformanceCounter(&t1);
 
+    const int32_t msgWaiting = Read<int32_t>(vm + g_off.vmMsgCount);
+    InterlockedExchange(&g_lastMsgWaiting, msgWaiting);
+    if (!g_rolloverOn || msgWaiting <= 0) return result;
+
     const float elapsed = static_cast<float>((t1.QuadPart - t0.QuadPart) * g_msPerTick);
     const float left = ms - elapsed;
     const float floorMs = HasAddr(aRollFloor) ? Read<float>(Addr(aRollFloor)) : 0.1f;
-
-    const int32_t msgWaiting = Read<int32_t>(vm + g_off.vmMsgCount);
-    InterlockedExchange(&g_lastMsgWaiting, msgWaiting);
-    if (msgWaiting <= 0) return result;
 
     const bool doRollover = left >= floorMs;
     const float maxExtra = g_maxExtraBudgetMs;
@@ -50,8 +50,7 @@ uint32_t __fastcall RolloverUpdate(uintptr_t vm, uintptr_t /*edx*/, float ms) {
 uintptr_t g_formatterTrampoline = 0;
 uintptr_t __cdecl Format(uintptr_t stack, const char* msg, uint32_t sev, char* out, uint32_t size) {
     const uintptr_t logger = g_off.vmLogger ? Read<uintptr_t>(g_vm + g_off.vmLogger) : 0;
-    // In TESV.exe 1.9.32.0, logger+4 is BSTEventSource<LogEvent>: sinks.count at +0x0C, pending.count at +0x18.
-    if (!out || !size || !logger || (HasAddr(aLogEnabled) && Read<uint8_t>(Addr(aLogEnabled))) ||
+    if (!g_errSkipOn || !out || !size || !logger || (HasAddr(aLogEnabled) && Read<uint8_t>(Addr(aLogEnabled))) ||
         Read<uint32_t>(logger + 0x0C) || Read<uint32_t>(logger + 0x18)) {
         return Call<uintptr_t>(g_formatterTrampoline, stack, msg, sev, out, size);
     }
@@ -74,12 +73,26 @@ void InstallRollover() {
         return;
     }
     const bool on = Swap(Addr(aVmVtable) + 4 * kPtrSize, aVmUpdate, reinterpret_cast<void*>(&RolloverUpdate));
-    g_rolloverOn = on;
+    g_rolloverInstalled = on;
+    g_rolloverOn = on && (Ini("Rollover", 1) != 0);
     if (on) {
-        Line("Rollover: VM slot 4 swapped (AdaptiveBudget=%d, MaxExtraBudgetMS=%.2f)",
-             g_adaptiveBudget ? 1 : 0, g_maxExtraBudgetMs);
+        Line("Rollover: VM slot 4 swapped (Rollover=%d, AdaptiveBudget=%d, MaxExtraBudgetMS=%.2f)",
+             g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0, g_maxExtraBudgetMs);
     } else {
         Note("Rollover: VM::Update is already replaced by another mod: Rollover off");
+    }
+}
+
+void SetNoStackDumps(bool on) {
+    if (!g_noStackDumpsAvailable || !HasAddr(aOverstress) || !g_ver->dumps || !g_ver->dumpsLen) return;
+    const size_t len = g_ver->dumpsLen;
+    if (on) {
+        uint8_t nops[64];
+        if (len > sizeof nops) return;
+        memset(nops, 0x90, len);
+        if (Write(Addr(aOverstress), nops, len)) g_noStackDumpsOn = true;
+    } else {
+        if (Write(Addr(aOverstress), g_ver->dumps, len)) g_noStackDumpsOn = false;
     }
 }
 
@@ -94,6 +107,7 @@ void NoStackDumps() {
     memset(nops, 0x90, len);
     const void* at = reinterpret_cast<const void*>(Addr(aOverstress));
     if (!memcmp(at, nops, len)) {
+        g_noStackDumpsAvailable = true;
         g_noStackDumpsOn = true;
         Line("NoStackDumps: already off");
         return;
@@ -102,9 +116,15 @@ void NoStackDumps() {
         Note("NoStackDumps: overload check bytes do not match (another mod?): NoStackDumps off");
         return;
     }
-    g_noStackDumpsOn = Write(Addr(aOverstress), nops, len);
-    Line(g_noStackDumpsOn ? "NoStackDumps: overload check (36 bytes) NOPed"
-                          : "NoStackDumps: VirtualProtect failed, left");
+    g_noStackDumpsAvailable = true;
+    if (Ini("NoStackDumps", 1)) {
+        SetNoStackDumps(true);
+        Line(g_noStackDumpsOn ? "NoStackDumps: overload check (36 bytes) NOPed"
+                              : "NoStackDumps: VirtualProtect failed, left");
+    } else {
+        g_noStackDumpsOn = false;
+        Line("NoStackDumps=0: left");
+    }
 }
 
 void InstallErrorSkipFormat() {
@@ -114,8 +134,9 @@ void InstallErrorSkipFormat() {
     }
     // TESV.exe+0x008395D0: 8B 15 84 70 BA 01 (mov edx, ds:0x1ba7084) - 6 bytes
     const bool on = Detour(aErrFormat, "\x8B\x15\x84\x70\xBA\x01", 6, reinterpret_cast<void*>(&Format), &g_formatterTrampoline);
-    g_errSkipOn = on;
-    if (on) Line("ErrorSkipFormat: formatter hooked");
+    g_errSkipInstalled = on;
+    g_errSkipOn = on && (Ini("ErrorSkipFormat", 1) != 0);
+    if (on) Line("ErrorSkipFormat: formatter hooked (active=%d)", g_errSkipOn ? 1 : 0);
     else Note("ErrorSkipFormat: formatter bytes did not match or already hooked: ErrorSkipFormat off");
 }
 

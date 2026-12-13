@@ -57,13 +57,13 @@ constexpr Version kVersions[] = {
     {Runtime(1, 9, 32), "1.9.32.0 (LE)", kAtSLE, kDumpsSLE, sizeof kDumpsSLE, kOffSLE, {}},
 };
 
-uint32_t ReadHexIni(const char* ini, const char* section, const char* key, uint32_t def) {
+uint32_t ReadHexIni(const char* ini, const char* section, const char* key) {
     char buf[64] = {};
     GetPrivateProfileStringA(section, key, "", buf, sizeof buf, ini);
-    if (!buf[0]) return def;
+    if (!buf[0]) return 0;
     char* end = nullptr;
     const unsigned long val = strtoul(buf, &end, 16);
-    return (end != buf) ? static_cast<uint32_t>(val) : def;
+    return (end != buf) ? static_cast<uint32_t>(val) : 0;
 }
 }  // namespace
 
@@ -87,14 +87,16 @@ void InitAddresses() {
 
     int loadedFromIni = 0;
     for (int i = 0; i < kAts; ++i) {
-        const uint32_t val = ReadHexIni(ini, "Addresses", kAtNames[i], g_at[i]);
-        if (val != g_at[i] && val != 0) ++loadedFromIni;
-        g_at[i] = val;
+        const uint32_t val = ReadHexIni(ini, "Addresses", kAtNames[i]);
+        if (val != 0) {
+            if (val != g_at[i]) ++loadedFromIni;
+            g_at[i] = val;
+        }
     }
 
     auto loadOff = [&](const char* key, uint16_t& field) {
-        const uint32_t val = ReadHexIni(ini, "Offsets", key, field);
-        if (val) field = static_cast<uint16_t>(val);
+        const uint32_t val = ReadHexIni(ini, "Offsets", key);
+        if (val != 0) field = static_cast<uint16_t>(val);
     };
     loadOff("teleport", g_off.teleport);
     loadOff("process", g_off.process);

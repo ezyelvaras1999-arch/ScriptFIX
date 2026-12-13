@@ -60,10 +60,17 @@ float IniFloat(const char* key, float def) {
 void SaveIniSettings() {
     char ini[MAX_PATH], buf[32];
     snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    if (g_noStackDumpsAvailable)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "NoStackDumps", g_noStackDumpsOn ? "1" : "0", ini);
+    if (g_rolloverInstalled)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "Rollover", g_rolloverOn ? "1" : "0", ini);
     WritePrivateProfileStringA("ScriptLatencyFixLE", "AdaptiveBudget", g_adaptiveBudget ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_maxExtraBudgetMs));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "MaxExtraBudgetMS", buf, ini);
-    Line("INI saved: AdaptiveBudget=%d MaxExtraBudgetMS=%s", g_adaptiveBudget ? 1 : 0, buf);
+    if (g_errSkipInstalled)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "ErrorSkipFormat", g_errSkipOn ? "1" : "0", ini);
+    Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%s ErrorSkipFormat=%d",
+         g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0, buf, g_errSkipOn ? 1 : 0);
 }
 
 namespace {
@@ -102,15 +109,11 @@ void Install() {
     g_msPerTick = 1000.0 / static_cast<double>(freq.QuadPart);
 
     FastModeInstall();
-    const struct { const char* name; void (*install)(); } levers[] = {
-        {"NoStackDumps", &NoStackDumps},
-        {"ErrorSkipFormat", &InstallErrorSkipFormat},
-        {"Rollover", &InstallRollover}
-    };
-    for (const auto& lever : levers) {
-        if (Ini(lever.name, 1)) lever.install();
-        else Line("%s=0: left", lever.name);
-    }
+    // Install all non-FastMode levers unconditionally so they can be toggled live in KHA-OS;
+    // each lever reads its initial INI state internally.
+    NoStackDumps();
+    InstallErrorSkipFormat();
+    InstallRollover();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))

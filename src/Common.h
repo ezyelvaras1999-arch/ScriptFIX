@@ -1,13 +1,4 @@
 // Script Latency Fix LE: shared definitions for 32-bit Skyrim Legendary Edition (1.9.32.0, SKSE 1.7.3).
-// Files:
-//   Plugin.cpp    SKSE 1.7.3 entry points, log, INI, Install, and once-a-minute stats
-//   Versions.cpp  SLE 1.9.32.0 verified address table, struct offsets, and ScriptLatencyFixLE_Addresses.ini loader
-//   SigScan.cpp   runtime PE AOB pattern scanner for TESV.exe
-//   Patch.cpp     x86 code patching, 5-byte E8/E9 redirects, vtable slot swaps, entry detours
-//   Levers.cpp    Rollover, AdaptiveBudget (weak-PC optimization), NoStackDumps, ErrorSkipFormat
-//   FastMode.cpp  FastMode: marking audited natives callable from tasklets, and safety/order rules
-//   Tests.cpp     FastMode argument tests (32-bit x86 struct layouts)
-//   KhaosMenu.cpp KHA-OS hostable live Papyrus & FPS monitor + tuning UI
 #pragma once
 #define NOMINMAX
 #include <windows.h>
@@ -124,12 +115,16 @@ void CheckWatchedSites();
 void InstallRollover();
 void NoStackDumps();
 void InstallErrorSkipFormat();
+void SetNoStackDumps(bool on);
 
-inline bool g_noStackDumpsOn = false;
-inline bool g_rolloverOn = false;
+inline bool g_noStackDumpsAvailable = false;
+inline volatile bool g_noStackDumpsOn = false;
+inline bool g_rolloverInstalled = false;
+inline volatile bool g_rolloverOn = false;
 inline volatile bool g_adaptiveBudget = true;
 inline volatile float g_maxExtraBudgetMs = 1.5f;
-inline bool g_errSkipOn = false;
+inline bool g_errSkipInstalled = false;
+inline volatile bool g_errSkipOn = false;
 inline volatile LONG g_lastMsgWaiting = 0;
 
 // --- FastMode (FastMode.cpp, Tests.cpp) ---------------------------------------------------------------------------

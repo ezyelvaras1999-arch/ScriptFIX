@@ -46,7 +46,8 @@ DWORD g_colAccent = 0xFFD9BE7F;
 DWORD g_colText = 0xFFEDE7D6;
 DWORD g_colMuted = 0xFF9AA3AD;
 DWORD g_colBtn = 0xFF344657;
-DWORD g_colGood = 0xFF8FD18F;
+DWORD g_colSwitchOn = 0xFF31513D;   // Green rectangle matching Guardar
+DWORD g_colSwitchOff = 0xFF573A3A;  // Red rectangle for OFF
 DWORD g_colBad = 0xFFE58A8A;
 DWORD g_colPlot = 0xFF6EC1E4;
 uint32_t g_lastThemeGen = 0;
@@ -390,7 +391,7 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), 3.0f, g_colAccent);
     AddText(static_cast<float>(x + 20), static_cast<float>(y + 14), static_cast<float>(pw - 90), g_colAccent,
             "KHA-OS | SCRIPT LATENCY FIX LE", 20.0f);
-    AddRect(static_cast<float>(x + pw - 40), static_cast<float>(y + 8), 30, 28, 0xFF573A3A);
+    AddRect(static_cast<float>(x + pw - 40), static_cast<float>(y + 8), 30, 28, g_colSwitchOff);
     AddText(static_cast<float>(x + pw - 32), static_cast<float>(y + 10), 22, 0xFFFFFFFF, "X", 17.0f);
 
     char buf[160];
@@ -399,20 +400,22 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     AddText(static_cast<float>(x + 20), static_cast<float>(y + 46), static_cast<float>(pw - 40),
             ws::g_lastMsgWaiting > 10 ? g_colBad : g_colText, buf, 16.0f);
 
-    // Module status grid
+    // Module status grid with clickable green (ON) / red (OFF) rectangles matching Guardar
     const struct { const char* name; bool on; } mods[] = {
         {"NoStackDumps", ws::g_noStackDumpsOn},
         {"Rollover", ws::g_rolloverOn},
         {"AdaptiveBudget", ws::g_rolloverOn && ws::g_adaptiveBudget},
         {"ErrorSkipFormat", ws::g_errSkipOn},
-        {"FastMode (32-bit)", ws::g_fastOn}
+        {"FastMode (32-bit)", ws::g_fastOn && !ws::g_paused}
     };
     int ry = y + 80;
     for (const auto& m : mods) {
         AddRect(static_cast<float>(x + 18), static_cast<float>(ry), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(ry + 5), 320.0f, g_colText, m.name, 16.0f);
-        AddText(static_cast<float>(x + pw - 80), static_cast<float>(ry + 5), 60.0f, m.on ? g_colGood : g_colBad,
-                m.on ? "ON" : "OFF", 16.0f);
+        AddText(static_cast<float>(x + 28), static_cast<float>(ry + 5), 360.0f, g_colText, m.name, 16.0f);
+        const float swX = static_cast<float>(x + pw - 96);
+        const float swY = static_cast<float>(ry + 3);
+        AddRect(swX, swY, 68.0f, 22.0f, m.on ? g_colSwitchOn : g_colSwitchOff);
+        AddText(swX + (m.on ? 22.0f : 18.0f), swY + 2.0f, 52.0f, 0xFFFFFFFF, m.on ? "ON" : "OFF", 15.0f);
         ry += 32;
     }
 
@@ -443,9 +446,10 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
 
     // AdaptiveBudget controls
     const int cy = ry + 190;
-    AddRect(static_cast<float>(x + 20), static_cast<float>(cy), 185.0f, 30.0f, g_colBtn);
+    AddRect(static_cast<float>(x + 20), static_cast<float>(cy), 185.0f, 30.0f,
+            ws::g_adaptiveBudget ? g_colSwitchOn : g_colSwitchOff);
     _snprintf_s(buf, sizeof buf, _TRUNCATE, "AdaptiveBudget: %s", ws::g_adaptiveBudget ? "ON" : "OFF");
-    AddText(static_cast<float>(x + 30), static_cast<float>(cy + 6), 170.0f, g_colText, buf, 15.0f);
+    AddText(static_cast<float>(x + 30), static_cast<float>(cy + 6), 170.0f, 0xFFFFFFFF, buf, 15.0f);
 
     AddRect(static_cast<float>(x + 220), static_cast<float>(cy), 34.0f, 30.0f, g_colBtn);
     AddText(static_cast<float>(x + 232), static_cast<float>(cy + 5), 20.0f, g_colText, "-", 18.0f);
@@ -454,11 +458,11 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     AddRect(static_cast<float>(x + 410), static_cast<float>(cy), 34.0f, 30.0f, g_colBtn);
     AddText(static_cast<float>(x + 421), static_cast<float>(cy + 5), 20.0f, g_colText, "+", 18.0f);
 
-    // Bottom buttons: Reset, Save, Resize grip
+    // Bottom buttons: Reset, Save
     AddRect(static_cast<float>(x + 20), static_cast<float>(y + ph - 40), 130.0f, 28.0f, g_colBtn);
     AddText(static_cast<float>(x + 32), static_cast<float>(y + ph - 36), 110.0f, g_colText, "Resetar Stats", 15.0f);
 
-    AddRect(static_cast<float>(x + pw - 160), static_cast<float>(y + ph - 40), 100.0f, 28.0f, 0xFF31513D);
+    AddRect(static_cast<float>(x + pw - 160), static_cast<float>(y + ph - 40), 100.0f, 28.0f, g_colSwitchOn);
     AddText(static_cast<float>(x + pw - 144), static_cast<float>(y + ph - 36), 80.0f, 0xFFFFFFFF,
             g_savedFlash ? "Guardado" : "Guardar", 15.0f);
 
@@ -529,6 +533,21 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         g_dragDX = mx - x;
         g_dragDY = my - y;
         return true;
+    }
+
+    // Module row clicks: toggle any available module directly
+    if (mx >= x + 18 && mx <= x + pw - 18) {
+        for (int i = 0; i < 5; ++i) {
+            const int rowY = y + 80 + i * 32;
+            if (my >= rowY && my <= rowY + 28) {
+                if (i == 0 && ws::g_noStackDumpsAvailable) ws::SetNoStackDumps(!ws::g_noStackDumpsOn);
+                else if (i == 1 && ws::g_rolloverInstalled) ws::g_rolloverOn = !ws::g_rolloverOn;
+                else if (i == 2) ws::g_adaptiveBudget = !ws::g_adaptiveBudget;
+                else if (i == 3 && ws::g_errSkipInstalled) ws::g_errSkipOn = !ws::g_errSkipOn;
+                else if (i == 4 && ws::g_fastOn) ws::g_paused = !ws::g_paused;
+                return true;
+            }
+        }
     }
 
     const int cy = y + 80 + 5 * 32 + 190;
