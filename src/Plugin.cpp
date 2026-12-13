@@ -57,6 +57,16 @@ float IniFloat(const char* key, float def) {
     return (end != buf) ? val : def;
 }
 
+void LoadHudIni() {
+    g_hudEnabled = Ini("HudEnabled", 0) != 0;
+    g_hudX = static_cast<int>(Ini("HudX", -1));
+    g_hudY = static_cast<int>(Ini("HudY", 16));
+    float s = IniFloat("HudScale", 1.0f);
+    if (s < 0.70f) s = 0.70f;
+    if (s > 1.80f) s = 1.80f;
+    g_hudScale = s;
+}
+
 void SaveIniSettings() {
     char ini[MAX_PATH], buf[32];
     snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
@@ -69,8 +79,19 @@ void SaveIniSettings() {
     WritePrivateProfileStringA("ScriptLatencyFixLE", "MaxExtraBudgetMS", buf, ini);
     if (g_errSkipInstalled)
         WritePrivateProfileStringA("ScriptLatencyFixLE", "ErrorSkipFormat", g_errSkipOn ? "1" : "0", ini);
-    Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%s ErrorSkipFormat=%d",
-         g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0, buf, g_errSkipOn ? 1 : 0);
+
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudEnabled", g_hudEnabled ? "1" : "0", ini);
+    snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudX));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudX", buf, ini);
+    snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudY));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudY", buf, ini);
+    snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_hudScale));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudScale", buf, ini);
+
+    Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
+         g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0,
+         static_cast<double>(g_maxExtraBudgetMs), g_errSkipOn ? 1 : 0,
+         g_hudEnabled ? 1 : 0, static_cast<int>(g_hudX), static_cast<int>(g_hudY), static_cast<double>(g_hudScale));
 }
 
 namespace {
@@ -98,6 +119,7 @@ void Install() {
     g_installed = true;
 
     InitAddresses();
+    LoadHudIni();
     if (HasAddr(aVmVtable) && Read<uintptr_t>(g_vm) != Addr(aVmVtable)) {
         Note("the script VM vtable is not the game's (another mod?): nothing installed");
         return;
@@ -211,6 +233,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
          g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe), skse->runtimeVersion);
 
     InitAddresses();
+    LoadHudIni();
 
     auto* papyrus = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
     auto* messaging = static_cast<MessagingInterface*>(skse->QueryInterface(5));

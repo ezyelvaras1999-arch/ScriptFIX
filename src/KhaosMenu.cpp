@@ -1,4 +1,4 @@
-// KHA-OS hosted live monitor & tuning UI for Script Latency Fix LE (DX9, using KhaosAPI.h & KhaosThemeAPI.h).
+// KHA-OS configuration menu & independent in-game HUD overlay for Script Latency Fix LE (DX9).
 #include "Common.h"
 #include "KhaosAPI.h"
 #include "KhaosThemeAPI.h"
@@ -19,9 +19,9 @@ CRITICAL_SECTION g_uiCs;
 volatile LONG g_uiCsState = 0;
 
 int g_width = 0, g_height = 0;
-int g_panelX = 0, g_panelY = 0, g_panelW = 680, g_panelH = 540;
+int g_panelX = 0, g_panelY = 0, g_panelW = 640, g_panelH = 470;
 int g_dragDX = 0, g_dragDY = 0;
-bool g_positioned = false, g_dragging = false, g_resizing = false, g_savedFlash = false;
+bool g_positioned = false, g_dragging = false, g_draggingHud = false, g_savedFlash = false;
 bool g_mouseCaptured = false;
 
 IDirect3DDevice9* g_device = nullptr;
@@ -48,6 +48,7 @@ DWORD g_colMuted = 0xFF9AA3AD;
 DWORD g_colBtn = 0xFF344657;
 DWORD g_colSwitchOn = 0xFF31513D;   // Green rectangle matching Guardar
 DWORD g_colSwitchOff = 0xFF573A3A;  // Red rectangle for OFF
+DWORD g_colGood = 0xFF8FD18F;
 DWORD g_colBad = 0xFFE58A8A;
 DWORD g_colPlot = 0xFF6EC1E4;
 uint32_t g_lastThemeGen = 0;
@@ -101,6 +102,22 @@ struct UiLock {
     UiLock() { EnsureUiCs(); EnterCriticalSection(&g_uiCs); }
     ~UiLock() { LeaveCriticalSection(&g_uiCs); }
 };
+
+void GetHudRect(int screenW, int screenH, int& hx, int& hy, int& hw, int& hh) {
+    float s = ws::g_hudScale;
+    if (s < 0.70f) s = 0.70f;
+    if (s > 1.80f) s = 1.80f;
+    hw = static_cast<int>(268.0f * s);
+    hh = static_cast<int>(108.0f * s);
+    if (hw > screenW) hw = screenW;
+    if (hh > screenH) hh = screenH;
+    hx = ws::g_hudX < 0 ? (screenW - hw - 16) : static_cast<int>(ws::g_hudX);
+    hy = static_cast<int>(ws::g_hudY);
+    if (hx < 0) hx = 0;
+    if (hy < 0) hy = 0;
+    if (hx + hw > screenW) hx = screenW - hw;
+    if (hy + hh > screenH) hy = screenH - hh;
+}
 
 bool BuildAtlas(IDirect3DDevice9* device) {
     HDC dc = CreateCompatibleDC(nullptr);
@@ -290,6 +307,53 @@ void ResetStats() {
     g_graphN = 0;
 }
 
+void RenderHudOverlay(int screenW, int screenH, bool editing) {
+    int hx, hy, hw, hh;
+    GetHudRect(screenW, screenH, hx, hy, hw, hh);
+    float s = ws::g_hudScale;
+    if (s < 0.70f) s = 0.70f;
+    if (s > 1.80f) s = 1.80f;
+
+    const float fx = static_cast<float>(hx), fy = static_cast<float>(hy);
+    const float fw = static_cast<float>(hw), fh = static_cast<float>(hh);
+    AddRect(fx, fy, fw, fh, editing ? 0xDC141A22 : 0xB810151C);
+    AddRect(fx, fy, fw, 2.5f * s, g_colAccent);
+    if (editing) {
+        AddRect(fx, fy + fh - 1.5f, fw, 1.5f, g_colAccent);
+        AddRect(fx, fy, 1.5f, fh, g_colAccent);
+        AddRect(fx + fw - 1.5f, fy, 1.5f, fh, g_colAccent);
+    }
+
+    char buf[128];
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, "FPS: %.1f  (%.1f ms)", g_fps, g_frameMs);
+    AddText(fx + 10.0f * s, fy + 8.0f * s, fw - 20.0f * s, g_colText, buf, 15.0f * s);
+
+    const LONG q = ws::g_lastMsgWaiting;
+    const DWORD qCol = q > 10 ? g_colBad : (q == 0 ? g_colGood : g_colAccent);
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Fila Papyrus: %ld msg(s)", q);
+    AddText(fx + 10.0f * s, fy + 28.0f * s, fw - 20.0f * s, qCol, buf, 14.0f * s);
+
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Roll: %lld (+%.0f/s)  |  Adapt: %lld",
+                ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls);
+    AddText(fx + 10.0f * s, fy + 47.0f * s, fw - 20.0f * s, g_colMuted, buf, 12.5f * s);
+
+    // Compact 60s mini-graph at bottom of HUD
+    const float gx = fx + 8.0f * s, gy = fy + 66.0f * s;
+    const float gw = fw - 16.0f * s, gh = fh - 74.0f * s;
+    if (gh > 8.0f && gw > 20.0f) {
+        AddRect(gx, gy, gw, gh, 0x80090C10);
+        float maxVal = 10.0f;
+        for (int i = 0; i < g_graphN; ++i)
+            if (g_graphQueue[i] > maxVal) maxVal = g_graphQueue[i];
+        const float barW = gw / static_cast<float>(kGraphPoints);
+        for (int i = 0; i < g_graphN; ++i) {
+            const float h = (g_graphQueue[i] / maxVal) * (gh - 2.0f);
+            if (h > 0.5f)
+                AddRect(gx + i * barW, gy + gh - h, barW > 1.0f ? barW - 0.3f : 1.0f, h, g_colPlot);
+        }
+    }
+}
+
 void PollMenuKeyboard() {
     const int keys[] = {VK_ESCAPE, 'E', VK_LEFT, VK_RIGHT, VK_F5};
     UiLock lock;
@@ -327,7 +391,7 @@ extern "C" __declspec(dllexport) bool KHAOS_Query(KHAOS_PluginInfo* info) {
     info->category = "Performance";
     info->dllName = "ScriptLatencyFixLE.dll";
     info->originalHotkey = "None";
-    info->description = "Papyrus latency monitor, FPS tracker, and AdaptiveBudget tuner";
+    info->description = "Papyrus latency HUD monitor, AdaptiveBudget tuner, and live switches";
     return true;
 }
 
@@ -338,7 +402,7 @@ extern "C" __declspec(dllexport) void KHAOS_SetHosted(bool hosted) {
         InterlockedExchange(&g_open, 0);
         g_mouseCaptured = false;
         g_dragging = false;
-        g_resizing = false;
+        g_draggingHud = false;
     }
 }
 
@@ -356,10 +420,9 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     SampleTelemetry();
     const bool isOpen = KHAOS_IsMenuOpen();
     if (isOpen) PollMenuKeyboard();
-    if (!isOpen || !device || width < 600 || height < 460) return;
+    if ((!isOpen && !ws::g_hudEnabled) || !device || width < 320 || height < 240) return;
 
     UiLock lock;
-    if (!KHAOS_IsMenuOpen()) return;
     RefreshKhaosTheme();
 
     IDirect3DDevice9* d = static_cast<IDirect3DDevice9*>(device);
@@ -378,96 +441,99 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     g_vertices.clear();
     g_vertices.reserve(4096);
 
-    if (!g_positioned) { g_panelX = (width - g_panelW) / 2; g_panelY = (height - g_panelH) / 2; g_positioned = true; }
-    if (g_panelW > width) g_panelW = width;
-    if (g_panelH > height) g_panelH = height;
-    if (g_panelX + g_panelW > width) g_panelX = width - g_panelW;
-    if (g_panelY + g_panelH > height) g_panelY = height - g_panelH;
-    if (g_panelX < 0) g_panelX = 0;
-    if (g_panelY < 0) g_panelY = 0;
+    if (isOpen && width >= 600 && height >= 460) {
+        if (!g_positioned) { g_panelX = (width - g_panelW) / 2; g_panelY = (height - g_panelH) / 2; g_positioned = true; }
+        if (g_panelW > width) g_panelW = width;
+        if (g_panelH > height) g_panelH = height;
+        if (g_panelX + g_panelW > width) g_panelX = width - g_panelW;
+        if (g_panelY + g_panelH > height) g_panelY = height - g_panelH;
+        if (g_panelX < 0) g_panelX = 0;
+        if (g_panelY < 0) g_panelY = 0;
 
-    const int x = g_panelX, y = g_panelY, pw = g_panelW, ph = g_panelH;
-    AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), static_cast<float>(ph), g_colBg);
-    AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), 3.0f, g_colAccent);
-    AddText(static_cast<float>(x + 20), static_cast<float>(y + 14), static_cast<float>(pw - 90), g_colAccent,
-            "KHA-OS | SCRIPT LATENCY FIX LE", 20.0f);
-    AddRect(static_cast<float>(x + pw - 40), static_cast<float>(y + 8), 30, 28, g_colSwitchOff);
-    AddText(static_cast<float>(x + pw - 32), static_cast<float>(y + 10), 22, 0xFFFFFFFF, "X", 17.0f);
+        const int x = g_panelX, y = g_panelY, pw = g_panelW, ph = g_panelH;
+        AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), static_cast<float>(ph), g_colBg);
+        AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), 3.0f, g_colAccent);
+        AddText(static_cast<float>(x + 20), static_cast<float>(y + 14), static_cast<float>(pw - 90), g_colAccent,
+                "KHA-OS | SCRIPT LATENCY FIX LE", 20.0f);
+        AddRect(static_cast<float>(x + pw - 40), static_cast<float>(y + 8), 30, 28, g_colSwitchOff);
+        AddText(static_cast<float>(x + pw - 32), static_cast<float>(y + 10), 22, 0xFFFFFFFF, "X", 17.0f);
 
-    char buf[160];
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "FPS: %.1f (%.2f ms/frame)   |   Fila Papyrus atual: %ld msg(s)",
-                g_fps, g_frameMs, ws::g_lastMsgWaiting);
-    AddText(static_cast<float>(x + 20), static_cast<float>(y + 46), static_cast<float>(pw - 40),
-            ws::g_lastMsgWaiting > 10 ? g_colBad : g_colText, buf, 16.0f);
+        // Module switches
+        const struct { const char* name; bool on; } mods[] = {
+            {"NoStackDumps", ws::g_noStackDumpsOn},
+            {"Rollover", ws::g_rolloverOn},
+            {"AdaptiveBudget", ws::g_rolloverOn && ws::g_adaptiveBudget},
+            {"ErrorSkipFormat", ws::g_errSkipOn},
+            {"FastMode (32-bit)", ws::g_fastOn && !ws::g_paused}
+        };
+        int ry = y + 52;
+        for (const auto& m : mods) {
+            AddRect(static_cast<float>(x + 18), static_cast<float>(ry), static_cast<float>(pw - 36), 28.0f, g_colHeader);
+            AddText(static_cast<float>(x + 28), static_cast<float>(ry + 5), 360.0f, g_colText, m.name, 16.0f);
+            const float swX = static_cast<float>(x + pw - 96), swY = static_cast<float>(ry + 3);
+            AddRect(swX, swY, 68.0f, 22.0f, m.on ? g_colSwitchOn : g_colSwitchOff);
+            AddText(swX + (m.on ? 22.0f : 18.0f), swY + 2.0f, 52.0f, 0xFFFFFFFF, m.on ? "ON" : "OFF", 15.0f);
+            ry += 32;
+        }
 
-    // Module status grid with clickable green (ON) / red (OFF) rectangles matching Guardar
-    const struct { const char* name; bool on; } mods[] = {
-        {"NoStackDumps", ws::g_noStackDumpsOn},
-        {"Rollover", ws::g_rolloverOn},
-        {"AdaptiveBudget", ws::g_rolloverOn && ws::g_adaptiveBudget},
-        {"ErrorSkipFormat", ws::g_errSkipOn},
-        {"FastMode (32-bit)", ws::g_fastOn && !ws::g_paused}
-    };
-    int ry = y + 80;
-    for (const auto& m : mods) {
-        AddRect(static_cast<float>(x + 18), static_cast<float>(ry), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(ry + 5), 360.0f, g_colText, m.name, 16.0f);
-        const float swX = static_cast<float>(x + pw - 96);
-        const float swY = static_cast<float>(ry + 3);
-        AddRect(swX, swY, 68.0f, 22.0f, m.on ? g_colSwitchOn : g_colSwitchOff);
-        AddText(swX + (m.on ? 22.0f : 18.0f), swY + 2.0f, 52.0f, 0xFFFFFFFF, m.on ? "ON" : "OFF", 15.0f);
-        ry += 32;
+        // Independent HUD Monitor controls
+        AddText(static_cast<float>(x + 20), static_cast<float>(y + 222), 340.0f, g_colAccent,
+                "Monitor HUD Independente (FPS / Fila Papyrus)", 15.0f);
+
+        AddRect(static_cast<float>(x + 18), static_cast<float>(y + 246), static_cast<float>(pw - 36), 28.0f, g_colHeader);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + 251), 360.0f, g_colText, "Monitor HUD (Overlay)", 16.0f);
+        const float hudSwX = static_cast<float>(x + pw - 96), hudSwY = static_cast<float>(y + 249);
+        AddRect(hudSwX, hudSwY, 68.0f, 22.0f, ws::g_hudEnabled ? g_colSwitchOn : g_colSwitchOff);
+        AddText(hudSwX + (ws::g_hudEnabled ? 22.0f : 18.0f), hudSwY + 2.0f, 52.0f, 0xFFFFFFFF,
+                ws::g_hudEnabled ? "ON" : "OFF", 15.0f);
+
+        // Corner presets
+        AddText(static_cast<float>(x + 24), static_cast<float>(y + 286), 80.0f, g_colText, "Posicao:", 15.0f);
+        const char* corners[4] = {"Sup.Esq", "Sup.Dir", "Inf.Esq", "Inf.Dir"};
+        for (int c = 0; c < 4; ++c) {
+            const float bx = static_cast<float>(x + 110 + c * 90);
+            AddRect(bx, static_cast<float>(y + 282), 82.0f, 26.0f, g_colBtn);
+            AddText(bx + 12.0f, static_cast<float>(y + 286), 72.0f, g_colText, corners[c], 14.0f);
+        }
+        AddText(static_cast<float>(x + 474), static_cast<float>(y + 287), 150.0f, g_colMuted, "ou arraste HUD", 13.0f);
+
+        // HUD scale & MaxExtraBudget controls
+        char buf[160];
+        AddText(static_cast<float>(x + 24), static_cast<float>(y + 322), 80.0f, g_colText, "Tamanho:", 15.0f);
+        AddRect(static_cast<float>(x + 110), static_cast<float>(y + 318), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 121), static_cast<float>(y + 321), 20.0f, g_colText, "-", 17.0f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.0f%%", static_cast<double>(ws::g_hudScale * 100.0f));
+        AddText(static_cast<float>(x + 148), static_cast<float>(y + 322), 52.0f, g_colAccent, buf, 15.0f);
+        AddRect(static_cast<float>(x + 202), static_cast<float>(y + 318), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 212), static_cast<float>(y + 321), 20.0f, g_colText, "+", 17.0f);
+
+        AddText(static_cast<float>(x + 265), static_cast<float>(y + 322), 85.0f, g_colText, "MaxExtra:", 15.0f);
+        AddRect(static_cast<float>(x + 355), static_cast<float>(y + 318), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 366), static_cast<float>(y + 321), 20.0f, g_colText, "-", 17.0f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.2f ms", static_cast<double>(ws::g_maxExtraBudgetMs));
+        AddText(static_cast<float>(x + 392), static_cast<float>(y + 322), 70.0f, g_colAccent, buf, 15.0f);
+        AddRect(static_cast<float>(x + 465), static_cast<float>(y + 318), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 475), static_cast<float>(y + 321), 20.0f, g_colText, "+", 17.0f);
+
+        // Brief stats summary inside settings panel
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Rollover: %lld slices (%.1f/s)  |  Adaptive: %lld  |  Erros skip: %lld",
+                    ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls, ws::g_unformatted);
+        AddText(static_cast<float>(x + 22), static_cast<float>(y + 364), static_cast<float>(pw - 44), g_colMuted, buf, 14.0f);
+
+        // Bottom buttons
+        AddRect(static_cast<float>(x + 20), static_cast<float>(y + ph - 44), 130.0f, 28.0f, g_colBtn);
+        AddText(static_cast<float>(x + 32), static_cast<float>(y + ph - 40), 110.0f, g_colText, "Resetar Stats", 15.0f);
+
+        AddText(static_cast<float>(x + 165), static_cast<float>(y + ph - 39), 260.0f, g_colMuted,
+                "E: Adaptive  F5: Guardar  Esc: Fechar", 13.0f);
+
+        AddRect(static_cast<float>(x + pw - 130), static_cast<float>(y + ph - 44), 110.0f, 28.0f, g_colSwitchOn);
+        AddText(static_cast<float>(x + pw - 110), static_cast<float>(y + ph - 40), 90.0f, 0xFFFFFFFF,
+                g_savedFlash ? "Guardado" : "Guardar", 15.0f);
     }
 
-    // Counters
-    const double rollMs = ws::g_rollTicks * ws::g_msPerTick;
-    const double adaptMs = ws::g_adaptiveTicks * ws::g_msPerTick;
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Rollover: %lld slices (%.1f/s, %.1f ms total)",
-                ws::g_rollCalls, g_rollRate, rollMs);
-    AddText(static_cast<float>(x + 22), static_cast<float>(ry + 8), static_cast<float>(pw - 44), g_colText, buf, 15.0f);
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "AdaptiveBudget: %lld slices (%.1f/s, %.1f ms total)   |   Erros skipados: %lld",
-                ws::g_adaptiveCalls, g_adaptRate, adaptMs, ws::g_unformatted);
-    AddText(static_cast<float>(x + 22), static_cast<float>(ry + 32), static_cast<float>(pw - 44), g_colMuted, buf, 15.0f);
-
-    // 60s Live Queue Graph
-    const float gx = static_cast<float>(x + 22), gy = static_cast<float>(ry + 64);
-    const float gw = static_cast<float>(pw - 44), gh = 110.0f;
-    AddRect(gx, gy, gw, gh, 0xFF10151C);
-    AddText(gx + 8, gy + 6, 300.0f, g_colMuted, "Fila Papyrus (ultimos 60s)", 13.0f);
-    float maxVal = 10.0f;
-    for (int i = 0; i < g_graphN; ++i)
-        if (g_graphQueue[i] > maxVal) maxVal = g_graphQueue[i];
-    const float barW = gw / static_cast<float>(kGraphPoints);
-    for (int i = 0; i < g_graphN; ++i) {
-        const float h = (g_graphQueue[i] / maxVal) * (gh - 24.0f);
-        if (h > 0.5f)
-            AddRect(gx + i * barW, gy + gh - h, barW > 1.0f ? barW - 0.5f : 1.0f, h, g_colPlot);
-    }
-
-    // AdaptiveBudget controls
-    const int cy = ry + 190;
-    AddRect(static_cast<float>(x + 20), static_cast<float>(cy), 185.0f, 30.0f,
-            ws::g_adaptiveBudget ? g_colSwitchOn : g_colSwitchOff);
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "AdaptiveBudget: %s", ws::g_adaptiveBudget ? "ON" : "OFF");
-    AddText(static_cast<float>(x + 30), static_cast<float>(cy + 6), 170.0f, 0xFFFFFFFF, buf, 15.0f);
-
-    AddRect(static_cast<float>(x + 220), static_cast<float>(cy), 34.0f, 30.0f, g_colBtn);
-    AddText(static_cast<float>(x + 232), static_cast<float>(cy + 5), 20.0f, g_colText, "-", 18.0f);
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "MaxExtra: %.2f ms", static_cast<double>(ws::g_maxExtraBudgetMs));
-    AddText(static_cast<float>(x + 264), static_cast<float>(cy + 6), 150.0f, g_colAccent, buf, 15.0f);
-    AddRect(static_cast<float>(x + 410), static_cast<float>(cy), 34.0f, 30.0f, g_colBtn);
-    AddText(static_cast<float>(x + 421), static_cast<float>(cy + 5), 20.0f, g_colText, "+", 18.0f);
-
-    // Bottom buttons: Reset, Save
-    AddRect(static_cast<float>(x + 20), static_cast<float>(y + ph - 40), 130.0f, 28.0f, g_colBtn);
-    AddText(static_cast<float>(x + 32), static_cast<float>(y + ph - 36), 110.0f, g_colText, "Resetar Stats", 15.0f);
-
-    AddRect(static_cast<float>(x + pw - 160), static_cast<float>(y + ph - 40), 100.0f, 28.0f, g_colSwitchOn);
-    AddText(static_cast<float>(x + pw - 144), static_cast<float>(y + ph - 36), 80.0f, 0xFFFFFFFF,
-            g_savedFlash ? "Guardado" : "Guardar", 15.0f);
-
-    AddText(static_cast<float>(x + 165), static_cast<float>(y + ph - 35), 280.0f, g_colMuted,
-            "E: Adaptive  Esq/Dir: ms  F5: Guardar  Esc: Fechar", 13.0f);
+    // Render independent HUD overlay (always when enabled, and also as live preview when KHA-OS is open)
+    if (ws::g_hudEnabled) RenderHudOverlay(width, height, isOpen);
 
     const HRESULT beginResult = d->BeginScene();
     const bool began = SUCCEEDED(beginResult);
@@ -488,10 +554,10 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         return false;
     }
     if (msg == WM_LBUTTONUP) {
-        const bool had = g_mouseCaptured || g_dragging || g_resizing;
+        const bool had = g_mouseCaptured || g_dragging || g_draggingHud;
         g_mouseCaptured = false;
         g_dragging = false;
-        g_resizing = false;
+        g_draggingHud = false;
         g_savedFlash = false;
         return menuOpen || had;
     }
@@ -508,22 +574,40 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
     }
 
     if (msg == WM_MOUSEMOVE) {
-        if (g_dragging && (wp & MK_LBUTTON)) {
+        if (g_draggingHud && (wp & MK_LBUTTON)) {
+            int hx, hy, hw, hh;
+            GetHudRect(g_width, g_height, hx, hy, hw, hh);
+            int nx = mx - g_dragDX, ny = my - g_dragDY;
+            if (nx < 0) nx = 0;
+            if (ny < 0) ny = 0;
+            if (nx + hw > g_width) nx = g_width - hw;
+            if (ny + hh > g_height) ny = g_height - hh;
+            ws::g_hudX = nx;
+            ws::g_hudY = ny;
+        } else if (g_dragging && (wp & MK_LBUTTON)) {
             g_panelX = mx - g_dragDX;
             g_panelY = my - g_dragDY;
-        } else if (g_resizing && (wp & MK_LBUTTON)) {
-            g_panelW = mx - g_panelX;
-            g_panelH = my - g_panelY;
-            if (g_panelW < 600) g_panelW = 600;
-            if (g_panelH < 480) g_panelH = 480;
         } else {
             g_dragging = false;
-            g_resizing = false;
+            g_draggingHud = false;
         }
         return menuOpen;
     }
 
     if (!menuOpen) return false;
+
+    // Allow dragging the HUD overlay directly while KHA-OS menu is open
+    if (ws::g_hudEnabled) {
+        int hx, hy, hw, hh;
+        GetHudRect(g_width, g_height, hx, hy, hw, hh);
+        if (mx >= hx && mx <= hx + hw && my >= hy && my <= hy + hh) {
+            g_draggingHud = true;
+            g_dragDX = mx - hx;
+            g_dragDY = my - hy;
+            return true;
+        }
+    }
+
     const int x = g_panelX, y = g_panelY, pw = g_panelW, ph = g_panelH;
     if (mx < x || mx > x + pw || my < y || my > y + ph) return true;
 
@@ -535,10 +619,10 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         return true;
     }
 
-    // Module row clicks: toggle any available module directly
+    // Module rows
     if (mx >= x + 18 && mx <= x + pw - 18) {
         for (int i = 0; i < 5; ++i) {
-            const int rowY = y + 80 + i * 32;
+            const int rowY = y + 52 + i * 32;
             if (my >= rowY && my <= rowY + 28) {
                 if (i == 0 && ws::g_noStackDumpsAvailable) ws::SetNoStackDumps(!ws::g_noStackDumpsOn);
                 else if (i == 1 && ws::g_rolloverInstalled) ws::g_rolloverOn = !ws::g_rolloverOn;
@@ -548,24 +632,50 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                 return true;
             }
         }
+        // Monitor HUD toggle row
+        if (my >= y + 246 && my <= y + 274) {
+            ws::g_hudEnabled = !ws::g_hudEnabled;
+            return true;
+        }
     }
 
-    const int cy = y + 80 + 5 * 32 + 190;
-    if (my >= cy && my <= cy + 30) {
-        if (mx >= x + 20 && mx <= x + 205) ws::g_adaptiveBudget = !ws::g_adaptiveBudget;
-        else if (mx >= x + 220 && mx <= x + 254) {
+    // Corner position presets
+    if (my >= y + 282 && my <= y + 308) {
+        int hx, hy, hw, hh;
+        GetHudRect(g_width, g_height, hx, hy, hw, hh);
+        for (int c = 0; c < 4; ++c) {
+            const int bx = x + 110 + c * 90;
+            if (mx >= bx && mx <= bx + 82) {
+                if (c == 0) { ws::g_hudX = 16; ws::g_hudY = 16; }
+                else if (c == 1) { ws::g_hudX = g_width - hw - 16; ws::g_hudY = 16; }
+                else if (c == 2) { ws::g_hudX = 16; ws::g_hudY = g_height - hh - 16; }
+                else if (c == 3) { ws::g_hudX = g_width - hw - 16; ws::g_hudY = g_height - hh - 16; }
+                return true;
+            }
+        }
+    }
+
+    // HUD Scale & MaxExtraBudget controls
+    if (my >= y + 318 && my <= y + 344) {
+        if (mx >= x + 110 && mx <= x + 140) {
+            float s = ws::g_hudScale - 0.10f;
+            ws::g_hudScale = s < 0.70f ? 0.70f : s;
+        } else if (mx >= x + 202 && mx <= x + 232) {
+            float s = ws::g_hudScale + 0.10f;
+            ws::g_hudScale = s > 1.80f ? 1.80f : s;
+        } else if (mx >= x + 355 && mx <= x + 385) {
             float v = ws::g_maxExtraBudgetMs - 0.25f;
             ws::g_maxExtraBudgetMs = v < 0.25f ? 0.25f : v;
-        } else if (mx >= x + 410 && mx <= x + 444) {
+        } else if (mx >= x + 465 && mx <= x + 495) {
             float v = ws::g_maxExtraBudgetMs + 0.25f;
             ws::g_maxExtraBudgetMs = v > 5.0f ? 5.0f : v;
         }
         return true;
     }
 
-    if (my >= y + ph - 42 && my <= y + ph - 10) {
+    if (my >= y + ph - 46 && my <= y + ph - 12) {
         if (mx >= x + 20 && mx <= x + 150) ResetStats();
-        else if (mx >= x + pw - 165 && mx <= x + pw - 55) { ws::SaveIniSettings(); g_savedFlash = true; }
+        else if (mx >= x + pw - 135 && mx <= x + pw - 15) { ws::SaveIniSettings(); g_savedFlash = true; }
         return true;
     }
     return true;

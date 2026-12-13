@@ -127,6 +127,12 @@ inline bool g_errSkipInstalled = false;
 inline volatile bool g_errSkipOn = false;
 inline volatile LONG g_lastMsgWaiting = 0;
 
+// --- Independent HUD Monitor Settings -----------------------------------------------------------------------------
+inline volatile bool g_hudEnabled = false;
+inline volatile int g_hudX = -1;
+inline volatile int g_hudY = 16;
+inline volatile float g_hudScale = 1.0f;
+
 // --- FastMode (FastMode.cpp, Tests.cpp) ---------------------------------------------------------------------------
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };
 enum Guard : uint8_t { kPX = 1, kPS = 2, kHigh = 4, kReg = 8, kProc = 16, kExtra = 32 };
