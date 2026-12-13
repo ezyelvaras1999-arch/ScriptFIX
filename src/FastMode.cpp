@@ -1,0 +1,296 @@
+// FastMode for 32-bit SLE (1.9.32.0): marks audited natives callable from tasklets and enforces ordering/locks.
+#include "Common.h"
+
+namespace ws {
+namespace {
+volatile LONG g_epoch = 1;
+volatile bool g_inSection = false;
+
+void __cdecl VmUpdateJob(void* a, void* b, void* c, void* d) {
+    InterlockedIncrement(&g_epoch);
+    g_inSection = true;
+    Call<void>(Addr(aVmJob), a, b, c, d);
+    g_inSection = false;
+}
+
+LONG PostedUntil() {
+    const bool inSection = g_inSection;
+    return g_epoch + !inSection;
+}
+
+void RaiseTo(volatile LONG* at, LONG until) {
+    for (LONG v = *at; v < until && InterlockedCompareExchange(at, until, v) != v; v = *at) {}
+}
+
+template <int Bits> struct EpochMarks {
+    struct Mark { uintptr_t key; LONG until; } slots[1 << Bits];
+    SRWLOCK lock = SRWLOCK_INIT;
+
+    int Touch(uintptr_t key, LONG until) {
+        const LONG epoch = g_epoch;
+        const size_t hash = ((key >> 4) * 0x9E3779B1u) >> (32 - Bits);
+        Mark *found = nullptr, *freeSlot = nullptr;
+        until ? AcquireSRWLockExclusive(&lock) : AcquireSRWLockShared(&lock);
+        for (size_t i = 0; i < 16 && !found; ++i) {
+            Mark& m = slots[(hash + i) & ((1 << Bits) - 1)];
+            if (m.key == key) found = &m;
+            else if (!freeSlot && (!m.key || m.until < epoch)) freeSlot = &m;
+        }
+        const bool marked = found && found->until >= epoch;
+        if (found && until > found->until) found->until = until;
+        else if (!found && until && freeSlot) *freeSlot = {key, until};
+        until ? ReleaseSRWLockExclusive(&lock) : ReleaseSRWLockShared(&lock);
+        return until && !found && !freeSlot ? -1 : marked;
+    }
+};
+
+EpochMarks<14> g_ledger;
+bool Ledger(uintptr_t stack, LONG until) {
+    const int marked = g_ledger.Touch(stack, until);
+    if (marked < 0) Stop("order ledger full");
+    return marked != 0;
+}
+
+volatile LONG g_taskTypeUntil[128] = {}, g_postUntil[2] = {}, g_pendingFullUntil = 0;
+EpochMarks<12> g_pendingObjects;
+bool Pending(uintptr_t object) {
+    return object && (g_pendingFullUntil >= g_epoch || g_pendingObjects.Touch(object, 0) > 0);
+}
+
+struct Row { const char* script; const char* name; uint8_t kind, guard, test; uint16_t pend; uint8_t post; };
+constexpr Row kRows[] = {
+#include "Natives.inc"
+};
+constexpr Row kUnlisted = {"", "", kOther, 0, 0, 0, 0};
+
+struct { uintptr_t fn; const Row* row; } g_rowByFn[2048];
+volatile bool g_ready = false;
+volatile LONG g_stopped = 0;
+
+auto& RowSlot(uintptr_t fn) {
+    size_t i = ((fn >> 4) * 0x9E3779B1u) >> 21;
+    while (g_rowByFn[i].fn && g_rowByFn[i].fn != fn) i = (i + 1) & 2047;
+    return g_rowByFn[i];
+}
+const Row& RowOf(uintptr_t fn) {
+    const Row* row = RowSlot(fn).row;
+    return row ? *row : kUnlisted;
+}
+}  // namespace
+
+void Stop(const char* why) {
+    if (InterlockedExchange(&g_stopped, 1)) return;
+    for (const auto& entry : g_rowByFn) {
+        if (entry.fn && entry.row->kind != kPureKind && entry.row->kind != kOther)
+            ThisCall<void>(Virtual(entry.fn, 20 * kPtrSize), entry.fn, false);
+    }
+    Note("%s; FastMode off for the session", why);
+}
+bool FastModeStopped() { return g_stopped != 0; }
+
+namespace {
+// TaskQueue::Push (__thiscall)
+char __fastcall Push(uintptr_t queue, uintptr_t /*edx*/, uintptr_t packet) {
+    if (g_ready && packet) {
+        const LONG until = PostedUntil();
+        RaiseTo(&g_taskTypeUntil[Read<uint32_t>(packet) & 127], until);
+        for (uintptr_t at = 4; at <= 8; at += 4) {
+            const uintptr_t object = Read<uintptr_t>(packet + at);
+            if (object > 0x10000u && !(object & 3) && g_pendingObjects.Touch(object, until) < 0)
+                RaiseTo(&g_pendingFullUntil, until);
+        }
+    }
+    return ThisCall<char>(Addr(aPushFn), queue, packet);
+}
+
+SRWLOCK g_ownLock = SRWLOCK_INIT;
+thread_local bool t_holdsOwnLock = false;
+thread_local uintptr_t t_checkedFn = 0, t_checkedStack = 0, t_checkedSelf = 0;
+
+// IFunction::Call (__thiscall, vtable slot 15 = +0x3C on x86)
+int __fastcall NativeCall(uintptr_t fn, uintptr_t /*edx*/, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
+    const uintptr_t gameCall = Virtual(fn, 15 * kPtrSize);
+    uint8_t guard = 0;
+    uintptr_t self = 0;
+    if (g_ready && Virtual(fn, 19 * kPtrSize) != Addr(aScriptCallable)) {
+        const Row& row = RowOf(fn);
+        if (row.kind == kOther || row.kind == kWrite) Ledger(*stack, PostedUntil());
+        if (row.post & oQuest) RaiseTo(&g_postUntil[0], PostedUntil());
+        if (row.post & oFunctor) RaiseTo(&g_postUntil[1], PostedUntil());
+        guard = t_holdsOwnLock ? (row.guard & ~(kPX | kPS)) : row.guard;
+        if (t_checkedFn == fn && t_checkedStack == *stack) self = t_checkedSelf;
+        t_checkedFn = 0;
+    }
+    const bool ownLock = (guard & (kPX | kPS)) != 0;
+    if (ownLock) {
+        t_holdsOwnLock = true;
+        if (guard & kPX) AcquireSRWLockExclusive(&g_ownLock);
+        else AcquireSRWLockShared(&g_ownLock);
+    }
+    const uintptr_t registry = (guard & kReg) && HasAddr(aAnimRegistry) ? Read<uintptr_t>(Addr(aAnimRegistry)) : 0;
+    const uintptr_t procLists = (guard & kProc) && HasAddr(aProcLists) ? Read<uintptr_t>(Addr(aProcLists)) : 0;
+    const uintptr_t extraLock =
+        (guard & kExtra) && self && g_off.extraLock
+            ? self + (Read<uint8_t>(self + 0x0C) == 0x3C ? 0x24 : 0x44) + g_off.extraLock
+            : 0;
+
+    if ((guard & kHigh) && HasAddr(aReadLock) && HasAddr(aHighLock)) ThisCall<void>(Addr(aReadLock), Addr(aHighLock));
+    if (registry) Lock(registry + 0x08);
+    if (procLists) { Lock(procLists + 0x80); Lock(procLists + 0x90); }
+    if (extraLock && HasAddr(aReadLock)) ThisCall<void>(Addr(aReadLock), extraLock);
+
+    const int result = ThisCall<int>(gameCall, fn, stack, logger, vm, tasklet);
+
+    if (extraLock && HasAddr(aReadUnlock)) ThisCall<void>(Addr(aReadUnlock), extraLock);
+    if (procLists) { Unlock(procLists + 0x90); Unlock(procLists + 0x80); }
+    if (registry) Unlock(registry + 0x08);
+    if ((guard & kHigh) && HasAddr(aReadUnlock) && HasAddr(aHighLock)) ThisCall<void>(Addr(aReadUnlock), Addr(aHighLock));
+    if (ownLock) {
+        if (guard & kPX) ReleaseSRWLockExclusive(&g_ownLock);
+        else ReleaseSRWLockShared(&g_ownLock);
+        t_holdsOwnLock = false;
+    }
+    return result;
+}
+
+bool PendOk(uint16_t pend, uintptr_t ebp) {
+    static constexpr struct { uint16_t pend; uint8_t task; } kTasks[] = {
+        {pKill, 10}, {pSpell, 0x5D}, {pSpell, 0x5E}, {pPerk, 0x58}, {pPerk, 0x5F}, {pCombat, 0x2A}, {pKnock, 0x0C},
+        {pWeather, 0x40}, {pModel, 0x55}, {pEffect, 0x4E}
+    };
+    const LONG epoch = g_epoch;
+    for (const auto& entry : kTasks)
+        if ((pend & entry.pend) && g_taskTypeUntil[entry.task] >= epoch) return false;
+    if (((pend & pQuest) && g_postUntil[0] >= epoch) || ((pend & pFunctor) && g_postUntil[1] >= epoch)) return false;
+    if ((pend & pTeleport) && (!g_player || !g_off.teleport || Read<uint8_t>(g_player + g_off.teleport))) return false;
+    if ((pend & pPlayer) && (!g_player || Pending(g_player))) return false;
+    if ((pend & pSelf) && (!ebp || Pending(ObjectForm(Read<uintptr_t>(ebp - 0x60))))) return false;
+    if (pend & pArg0) {
+        if (!ebp) return false;
+        const uintptr_t args = Read<uintptr_t>(ebp - 0x30);
+        const uint32_t count = Read<uint32_t>(ebp - 0x28);
+        if (args && count && Pending(ObjectForm(VarObject(args)))) return false;
+    }
+    return true;
+}
+
+int UpdateBeside() {
+    if (!g_off.vmFreezeLock || !g_off.vmFreezeObj || !g_off.vmState) return 2;
+    const LONG owner = Read<LONG>(g_vm + g_off.vmFreezeLock);
+    if (!owner || owner == static_cast<LONG>(GetCurrentThreadId())) return 0;
+    const uintptr_t freeze = Read<uintptr_t>(g_vm + g_off.vmFreezeObj);
+    return Read<int32_t>(g_vm + g_off.vmState) != 0 || ThisCall<bool>(Virtual(freeze, kPtrSize), freeze) ? 1 : 2;
+}
+
+bool Decide(uintptr_t fn, uintptr_t stack, uintptr_t ebp) {
+    const Row& row = RowOf(fn);
+    if (row.kind == kPureKind || row.kind == kOther) return true;
+    if (g_stopped || g_paused) return false;
+    if (!g_inSection || (HasAddr(aTaskInline) && !Read<uint8_t>(Addr(aTaskInline)))) return false;
+    if (const int beside = UpdateBeside()) {
+        if (beside == 1) InterlockedIncrement64(&g_frozen);
+        else { InterlockedIncrement64(&g_overlap); Stop("overlap: the VM update ran beside a tasklet call"); }
+        return false;
+    }
+    const bool neutral = row.kind == kNeutral;
+    if (!neutral && Ledger(stack, 0)) { InterlockedIncrement64(&g_ordered); return false; }
+    if (row.test && !TestOk(row.test, ebp)) { InterlockedIncrement64(&g_refused[row.test]); return false; }
+    if (row.pend && !PendOk(row.pend, ebp)) { InterlockedIncrement64(&g_pended); return false; }
+    if (row.guard & kExtra) {
+        t_checkedFn = fn;
+        t_checkedStack = stack;
+        t_checkedSelf = ebp ? ObjectForm(Read<uintptr_t>(ebp - 0x60)) : 0;
+    }
+    return true;
+}
+
+bool __fastcall Check(uintptr_t fn, uintptr_t /*edx*/, uintptr_t stack, uintptr_t ebp) {
+    const bool callable = ThisCall<bool>(Virtual(fn, 19 * kPtrSize), fn);
+    if (!g_ready || Virtual(fn, 19 * kPtrSize) == Addr(aScriptCallable)) return callable;
+    return callable && Decide(fn, stack, ebp);
+}
+
+volatile uintptr_t g_lastMarked = 0;
+const char kMarkCall[] = "\xFF\x50\x50";  // call dword ptr [eax+0x50] on x86
+void __fastcall RecordMark(uintptr_t fn, uintptr_t /*edx*/, bool callable) {
+    g_lastMarked = fn;
+    ThisCall<void>(Virtual(fn, 20 * kPtrSize), fn, callable);
+}
+
+bool Audited(uintptr_t fn) {
+    const auto ours = [](uintptr_t at) {
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(at), &module);
+        return module && (reinterpret_cast<uintptr_t>(module) == g_exe || module == g_skseModule);
+    };
+    return ours(Read<uintptr_t>(fn));
+}
+
+bool g_loadHooks = false, g_checkHook = false;
+}  // namespace
+
+void FastModeAtLoad() {
+    if (!Ini("FastMode", 1)) {
+        Line("FastMode=0: leaving VM update job, native call, and push as vanilla");
+        return;
+    }
+    if (!HasAddr(aJobSlot) || !HasAddr(aVmJob) || !HasAddr(aNativeCall) || !HasAddr(aPush) || !HasAddr(aPushFn)) {
+        Line("FastMode: missing TESV.exe 1.9.32.0 RVAs (see ScriptLatencyFixLE_Addresses.ini): FastMode off");
+        return;
+    }
+    if (!Swap(Addr(aJobSlot), aVmJob, reinterpret_cast<void*>(&VmUpdateJob)))
+        Note("the VM update job slot is not the game's: FastMode off");
+    // Exact x86 call-site bytes must be verified for TESV.exe 1.9.32.0
+    g_loadHooks = Swap(Addr(aPush), aPushFn, reinterpret_cast<void*>(&Push));
+    if (!g_loadHooks) Note("the task-queue push is not the game's: FastMode off");
+}
+
+void FastModeAtPostPostLoad() {
+    if (!g_loadHooks || !HasAddr(aCheckCall)) return;
+    // Exact x86 call-site bytes must be verified for TESV.exe 1.9.32.0
+}
+
+void FastModeInstall() {
+    const bool fast = g_loadHooks && g_checkHook && HasAddr(aJobSlot) &&
+                      Read<uintptr_t>(Addr(aJobSlot)) == reinterpret_cast<uintptr_t>(&VmUpdateJob) &&
+                      HasAddr(aMarkCall) &&
+                      CallSite(aMarkCall, kMarkCall, 3, "", 0, reinterpret_cast<void*>(&RecordMark), false);
+    if (Ini("FastMode", 1) && !fast)
+        Line("FastMode: off (awaiting verified 1.9.32.0 call-site RVAs/bytes in ScriptLatencyFixLE_Addresses.ini)");
+    Line("FastMode=%d", fast ? 1 : 0);
+    if (!fast) return;
+
+    g_fastOn = true;
+    const auto setCallable = [](const Row& row, bool callable) {
+        ThisCall<void>(Virtual(g_vm, 25 * kPtrSize), g_vm, row.script, "", row.name, callable);
+    };
+    int markedCount = 0, foreign = 0;
+    const auto pass = [&](bool callable) {
+        for (const Row& row : kRows) {
+            bool keptQueued = false;
+            for (const auto& q : g_ver->queued) keptQueued |= q[0] && !strcmp(q[0], row.script) && !strcmp(q[1], row.name);
+            const bool on = !keptQueued && (row.kind == kPureKind || (callable && (row.kind != kOther || (row.post & oVanilla))));
+            g_lastMarked = 0;
+            setCallable(row, on);
+            const uintptr_t fn = g_lastMarked;
+            if (fn && !Audited(fn)) {
+                if (on) {
+                    setCallable(row, false);
+                    ++foreign;
+                }
+            } else if (callable) {
+                markedCount += on && row.kind != kPureKind;
+            } else if (fn && !keptQueued && (row.kind != kOther || row.post)) {
+                RowSlot(fn) = {fn, &row};
+            }
+        }
+    };
+    pass(false);
+    g_ready = true;
+    pass(true);
+    Write(Addr(aMarkCall), kMarkCall, 3);
+    Line("tasklet natives marked=%d, foreign=%d", markedCount, foreign);
+}
+
+}  // namespace ws

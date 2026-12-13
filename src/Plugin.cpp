@@ -1,0 +1,218 @@
+// Script Latency Fix LE 1.1.0: SKSE 1.7.3 plugin for Skyrim Legendary Edition (1.9.32.0, 32-bit x86).
+// Backport of Script Latency Fix NG with AdaptiveBudget optimization for weaker PCs.
+#include "Common.h"
+#include <shlobj.h>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cwchar>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+
+namespace ws {
+namespace {
+HANDLE g_log = INVALID_HANDLE_VALUE;
+HINSTANCE g_self = nullptr;
+bool g_dataLoaded = false, g_installed = false;
+}  // namespace
+
+void Line(const char* fmt, ...) {
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, "%llu ", GetTickCount64());
+    va_list args;
+    va_start(args, fmt);
+    const int m = vsnprintf(buf + n, sizeof buf - n - 1, fmt, args);
+    va_end(args);
+    if (m < 0) return;
+    n = n + m > static_cast<int>(sizeof buf) - 2 ? static_cast<int>(sizeof buf) - 2 : n + m;
+    buf[n++] = '\n';
+    DWORD written = 0;
+    if (g_log != INVALID_HANDLE_VALUE) WriteFile(g_log, buf, static_cast<DWORD>(n), &written, nullptr);
+}
+
+void Note(const char* fmt, ...) {
+    char buf[160];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof buf, fmt, args);
+    va_end(args);
+    Line("%s", buf);
+    const LONG i = InterlockedIncrement(&g_noteCount) - 1;
+    if (i < kNotes) memcpy(g_notes[i], buf, sizeof buf);
+}
+
+UINT Ini(const char* key, int def) {
+    char ini[MAX_PATH];
+    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    return GetPrivateProfileIntA("ScriptLatencyFixLE", key, def, ini);
+}
+
+float IniFloat(const char* key, float def) {
+    char ini[MAX_PATH], buf[64] = {};
+    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    GetPrivateProfileStringA("ScriptLatencyFixLE", key, "", buf, sizeof buf, ini);
+    if (!buf[0]) return def;
+    char* end = nullptr;
+    const float val = strtof(buf, &end);
+    return (end != buf) ? val : def;
+}
+
+namespace {
+DWORD WINAPI CountsLoop(void*) {
+    for (;;) {
+        Sleep(60000);
+        char byTest[512] = "";
+        LONG64 refused = 0;
+        for (int test = 1, used = 0; test < kTests; ++test) {
+            const LONG64 count = g_refused[test];
+            if (!count) continue;
+            refused += count;
+            used += _snprintf_s(byTest + used, sizeof byTest - used, _TRUNCATE, " t%d=%lld", test, count);
+        }
+        Line("slices rollover=%lld (%.0f us) adaptive=%lld (%.0f us); errors unformatted=%lld; "
+             "overlap=%lld frozen=%lld ordered=%lld pended=%lld refused=%lld%s",
+             g_rollCalls, g_rollTicks * g_msPerTick * 1000,
+             g_adaptiveCalls, g_adaptiveTicks * g_msPerTick * 1000,
+             g_unformatted, g_overlap, g_frozen, g_ordered, g_pended, refused, byTest);
+    }
+}
+
+void Install() {
+    if (!g_vm || !g_dataLoaded || g_installed) return;
+    g_installed = true;
+
+    InitAddresses();
+    if (HasAddr(aVmVtable) && Read<uintptr_t>(g_vm) != Addr(aVmVtable)) {
+        Note("the script VM vtable is not the game's (another mod?): nothing installed");
+        return;
+    }
+
+    if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    g_msPerTick = 1000.0 / static_cast<double>(freq.QuadPart);
+
+    FastModeInstall();
+    const struct { const char* name; void (*install)(); } levers[] = {
+        {"NoStackDumps", &NoStackDumps},
+        {"ErrorSkipFormat", &InstallErrorSkipFormat},
+        {"Rollover", &InstallRollover}
+    };
+    for (const auto& lever : levers) {
+        if (Ini(lever.name, 1)) lever.install();
+        else Line("%s=0: left", lever.name);
+    }
+
+    if (Ini("LogStats", 1)) {
+        if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
+            CloseHandle(thread);
+    }
+}
+
+bool __cdecl OnVm(uintptr_t vm) {
+    g_vm = vm;
+    Install();
+    return true;
+}
+
+struct Message { const char* sender; uint32_t type, dataLen; void* data; };
+void __cdecl OnMessage(Message* msg) {
+    if (!msg) return;
+    if (msg->type == 8) {  // kDataLoaded
+        g_dataLoaded = true;
+        Install();
+    }
+    if (msg->type == 3 || msg->type == 7) CheckWatchedSites();  // kPostLoadGame, kNewGame
+    if (msg->type == 1) FastModeAtPostPostLoad();               // kPostPostLoad
+}
+}  // namespace
+}  // namespace ws
+
+// --- SKSE 1.7.3 Plugin ABI ----------------------------------------------------------------------------------------
+using namespace ws;
+extern "C" {
+struct SKSEInterface {
+    uint32_t skseVersion;
+    uint32_t runtimeVersion;
+    uint32_t editorVersion;
+    uint32_t isEditor;
+    void* (*QueryInterface)(uint32_t);
+    uint32_t (*GetPluginHandle)();
+};
+struct PluginInfo {
+    uint32_t infoVersion;
+    const char* name;
+    uint32_t version;
+};
+struct PapyrusInterface {
+    uint32_t version;
+    bool (*Register)(bool (*)(uintptr_t));
+};
+struct MessagingInterface {
+    uint32_t version;
+    bool (*RegisterListener)(uint32_t, const char*, void (*)(Message*));
+};
+
+__declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInfo* info) {
+    info->infoVersion = 1;
+    info->name = "ScriptLatencyFixLE";
+    info->version = 1;
+    if (!skse || skse->isEditor) return false;
+    if (!FindVersion(skse->runtimeVersion)) return false;
+    return true;
+}
+
+__declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(skse->QueryInterface), &g_skseModule);
+
+    char path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameA(g_self, path, MAX_PATH);
+    if (n > 4 && n < MAX_PATH - 8) {
+        memcpy(g_dir, path, n);
+        char* slash = strrchr(g_dir, '\\');
+        if (slash) *(slash + 1) = 0;
+        strcpy_s(path + n - 4, MAX_PATH - n + 4, ".log");
+    }
+
+    wchar_t* docs = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &docs))) {
+        wchar_t log[MAX_PATH];
+        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\Skyrim\\SKSE\\ScriptLatencyFixLE.log", docs) > 0)
+            g_log = CreateFileW(log, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    CoTaskMemFree(docs);
+    if (g_log == INVALID_HANDLE_VALUE && path[0])
+        g_log = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    g_exe = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_exe);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(g_exe + dos->e_lfanew);
+    g_imageEnd = g_exe + nt->OptionalHeader.SizeOfImage;
+
+    g_ver = FindVersion(skse->runtimeVersion);
+    if (!g_ver) {
+        Line("Script Latency Fix LE 1.1.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
+        return false;
+    }
+    Line("Script Latency Fix LE 1.1.0 for Skyrim %s (base=%08X size=%08X)",
+         g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe));
+
+    InitAddresses();
+
+    auto* papyrus = static_cast<PapyrusInterface*>(skse->QueryInterface(2));
+    auto* messaging = static_cast<MessagingInterface*>(skse->QueryInterface(5));
+    if (!papyrus || !messaging || !papyrus->Register(&OnVm) ||
+        !messaging->RegisterListener(skse->GetPluginHandle(), "SKSE", &OnMessage)) {
+        Line("SKSE Papyrus or Messaging interface missing: nothing installed");
+        return false;
+    }
+    FastModeAtLoad();
+    return true;
+}
+}
+
+BOOL WINAPI DllMain(HINSTANCE self, DWORD, LPVOID) {
+    g_self = self;
+    return TRUE;
+}
