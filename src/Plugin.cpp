@@ -1,5 +1,5 @@
 // Script Latency Fix LE 1.1.0: SKSE 1.7.3 plugin for Skyrim Legendary Edition (1.9.32.0, 32-bit x86).
-// Backport of Script Latency Fix NG with AdaptiveBudget optimization for weaker PCs.
+// Backport of Script Latency Fix NG with AdaptiveBudget optimization for weaker PCs and KHA-OS live monitor.
 #include "Common.h"
 #include <shlobj.h>
 #include <cstdarg>
@@ -57,6 +57,15 @@ float IniFloat(const char* key, float def) {
     return (end != buf) ? val : def;
 }
 
+void SaveIniSettings() {
+    char ini[MAX_PATH], buf[32];
+    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "AdaptiveBudget", g_adaptiveBudget ? "1" : "0", ini);
+    snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_maxExtraBudgetMs));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "MaxExtraBudgetMS", buf, ini);
+    Line("INI saved: AdaptiveBudget=%d MaxExtraBudgetMS=%s", g_adaptiveBudget ? 1 : 0, buf);
+}
+
 namespace {
 DWORD WINAPI CountsLoop(void*) {
     for (;;) {
@@ -69,11 +78,11 @@ DWORD WINAPI CountsLoop(void*) {
             refused += count;
             used += _snprintf_s(byTest + used, sizeof byTest - used, _TRUNCATE, " t%d=%lld", test, count);
         }
-        Line("slices rollover=%lld (%.0f us) adaptive=%lld (%.0f us); errors unformatted=%lld; "
+        Line("slices rollover=%lld (%.0f us) adaptive=%lld (%.0f us) msgWaiting=%ld; errors unformatted=%lld; "
              "overlap=%lld frozen=%lld ordered=%lld pended=%lld refused=%lld%s",
              g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_adaptiveCalls, g_adaptiveTicks * g_msPerTick * 1000,
-             g_unformatted, g_overlap, g_frozen, g_ordered, g_pended, refused, byTest);
+             g_lastMsgWaiting, g_unformatted, g_overlap, g_frozen, g_ordered, g_pended, refused, byTest);
     }
 }
 
@@ -154,11 +163,11 @@ struct MessagingInterface {
 };
 
 __declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInfo* info) {
+    if (!info) return false;
     info->infoVersion = 1;
     info->name = "ScriptLatencyFixLE";
     info->version = 1;
     if (!skse || skse->isEditor) return false;
-    if (!FindVersion(skse->runtimeVersion)) return false;
     return true;
 }
 
@@ -195,8 +204,8 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         Line("Script Latency Fix LE 1.1.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Script Latency Fix LE 1.1.0 for Skyrim %s (base=%08X size=%08X)",
-         g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe));
+    Line("Script Latency Fix LE 1.1.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
+         g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe), skse->runtimeVersion);
 
     InitAddresses();
 

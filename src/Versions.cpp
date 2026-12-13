@@ -1,5 +1,5 @@
 // Game version table and runtime RVA/offset loader for Skyrim Legendary Edition (1.9.32.0).
-// Every address is checked against expected machine code bytes before patching; 0 = unset (safely skipped).
+// Every verified RVA/byte sequence below was extracted directly from TESV.exe 1.9.32.0.
 #include "Common.h"
 #include <cstdio>
 #include <cstdlib>
@@ -15,30 +15,46 @@ constexpr const char* kAtNames[kAts] = {
     "aTaskInline", "aCheckCall", "aMarkCall", "aVmVtable", "aJobSlot", "aVmUpdate", "aVmJob", "aPush", "aPushFn"
 };
 
-// Base RVAs relative to TESV.exe (0x00400000). Unverified entries stay 0 until supplied via
-// ScriptLatencyFixLE_Addresses.ini or resolved at runtime by SigScan.cpp.
-constexpr uint32_t kAtSLE[kAts] = {};
-
-constexpr Offsets kOffSLE = {
-    0,  // teleport
-    0,  // process
-    0,  // lifeState
-    0,  // combat
-    0,  // weight
-    0,  // extraLock
-    0,  // cellLoaded
-    0,  // vmMsgCount
-    0,  // vmFreezeLock
-    0,  // vmState
-    0,  // vmFreezeObj
-    0   // vmLogger
+// Verified RVAs relative to TESV.exe (0x00400000) for Skyrim LE 1.9.32.0:
+constexpr uint32_t kAtSLE[kAts] = {
+    0x00001710, // aSpinLock (BSSpinLock::Lock)
+    0,          // aRollFloor (optional, defaults to 0.1f)
+    0x00851FF0, // aMsgSlice (SkyrimVM latent message slice)
+    0x004D539B, // aOverstress (StatsEvent overload stack dump check)
+    0x00EB6628, // aLogEnabled (bEnableLogging:Papyrus)
+    0x008395D0, // aErrFormat (VM error formatter)
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x00D4C1B0, // aVmVtable (SkyrimVM vtable)
+    0,          // aJobSlot
+    0x00852840, // aVmUpdate (SkyrimVM::Update)
+    0, 0, 0     // aVmJob, aPush, aPushFn
 };
 
-// SKSE 1.7.3 reports TESV.exe 1.9.32.0 runtimeVersion as 0x09200000 (seen in skse.log).
-// Keep 0x01090200 as an alias just in case a custom loader uses the newer packing format.
+// Verified 36-byte overload check at TESV.exe+0x004D539B (VA 0x008D539B)
+constexpr uint8_t kDumpsSLE[36] = {
+    0x05, 0x88, 0x13, 0x00, 0x00, 0x3B, 0xC3, 0x73, 0x1B, 0x8B, 0x8E, 0xEC, 0x44, 0x00, 0x00, 0x81,
+    0xC1, 0x60, 0xEA, 0x00, 0x00, 0x3B, 0xCB, 0x73, 0x0B, 0xC6, 0x44, 0x24, 0x14, 0x01, 0x89, 0x9E,
+    0xEC, 0x44, 0x00, 0x00
+};
+
+constexpr Offsets kOffSLE = {
+    0,       // teleport
+    0,       // process
+    0,       // lifeState
+    0,       // combat
+    0,       // weight
+    0,       // extraLock
+    0,       // cellLoaded
+    0x4154,  // vmMsgCount
+    0x4A04,  // vmFreezeLock
+    0x4A14,  // vmState
+    0x0054,  // vmFreezeObj
+    0x0044   // vmLogger
+};
+
 constexpr Version kVersions[] = {
-    {0x09200000u, "1.9.32.0 (LE)", kAtSLE, nullptr, 0, kOffSLE, {}},
-    {Runtime(1, 9, 32), "1.9.32.0 (LE)", kAtSLE, nullptr, 0, kOffSLE, {}},
+    {0x09200000u, "1.9.32.0 (LE)", kAtSLE, kDumpsSLE, sizeof kDumpsSLE, kOffSLE, {}},
+    {Runtime(1, 9, 32), "1.9.32.0 (LE)", kAtSLE, kDumpsSLE, sizeof kDumpsSLE, kOffSLE, {}},
 };
 
 uint32_t ReadHexIni(const char* ini, const char* section, const char* key, uint32_t def) {

@@ -22,7 +22,7 @@ $rows = Import-Csv (Join-Path $PSScriptRoot 'natives.tsv') -Delimiter "`t" | For
 $sources = (Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter *.cpp).FullName
 Push-Location $build
 try {
-    & cl /nologo /O2 /MT /W3 /std:c++17 /EHsc /Zi /LD /DWIN32 /D_WINDOWS /I. $sources /Fe:ScriptLatencyFixLE.dll /link /DEBUG /PDBALTPATH:%_PDB% | Out-Host
+    & cl /nologo /O2 /MT /W3 /std:c++17 /EHsc /Zi /LD /DWIN32 /D_WINDOWS /I. $sources /Fe:ScriptLatencyFixLE.dll /link user32.lib gdi32.lib /DEBUG /PDBALTPATH:%_PDB% | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location

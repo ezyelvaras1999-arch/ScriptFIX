@@ -1,12 +1,13 @@
 // Script Latency Fix LE: shared definitions for 32-bit Skyrim Legendary Edition (1.9.32.0, SKSE 1.7.3).
 // Files:
 //   Plugin.cpp    SKSE 1.7.3 entry points, log, INI, Install, and once-a-minute stats
-//   Versions.cpp  SLE 1.9.32.0 address table, struct offsets, and ScriptLatencyFixLE_Addresses.ini loader
-//   SigScan.cpp   runtime AOB pattern scanner for TESV.exe (.text / .rdata)
+//   Versions.cpp  SLE 1.9.32.0 verified address table, struct offsets, and ScriptLatencyFixLE_Addresses.ini loader
+//   SigScan.cpp   runtime PE AOB pattern scanner for TESV.exe
 //   Patch.cpp     x86 code patching, 5-byte E8/E9 redirects, vtable slot swaps, entry detours
 //   Levers.cpp    Rollover, AdaptiveBudget (weak-PC optimization), NoStackDumps, ErrorSkipFormat
 //   FastMode.cpp  FastMode: marking audited natives callable from tasklets, and safety/order rules
 //   Tests.cpp     FastMode argument tests (32-bit x86 struct layouts)
+//   KhaosMenu.cpp KHA-OS hostable live Papyrus & FPS monitor + tuning UI
 #pragma once
 #define NOMINMAX
 #include <windows.h>
@@ -25,6 +26,7 @@ inline volatile LONG g_noteCount = 0;
 
 UINT Ini(const char* key, int def);
 float IniFloat(const char* key, float def);
+void SaveIniSettings();
 
 // --- Game version & address table (Versions.cpp, SigScan.cpp) -----------------------------------------------------
 enum At : uint8_t {
@@ -51,7 +53,7 @@ struct Offsets {
 };
 
 struct Version {
-    uint32_t runtime;          // SKSE runtimeVersion: MAKE_EXE_VERSION(1, 9, 32) = 0x01090200
+    uint32_t runtime;          // SKSE 1.7.3 runtimeVersion: 0x09200000 for 1.9.32.0
     const char* name;
     const uint32_t* at;        // RVAs in At order, relative to TESV.exe image base
     const uint8_t* dumps;      // overload check bytes at aOverstress
@@ -65,7 +67,7 @@ constexpr uint32_t Runtime(uint32_t major, uint32_t minor, uint32_t build) {
 }
 
 const Version* FindVersion(uint32_t runtime);
-void InitAddresses();  // Loads hardcoded RVAs, applies SigScan where 0, then applies ScriptLatencyFixLE_Addresses.ini
+void InitAddresses();
 
 inline const Version* g_ver = nullptr;
 inline uintptr_t g_exe = 0, g_imageEnd = 0;
@@ -82,22 +84,18 @@ const char* AtName(At a);
 // --- Memory access & x86 calling conventions ----------------------------------------------------------------------
 template <class T> inline T Read(uintptr_t p) { return *reinterpret_cast<volatile T*>(p); }
 
-// __cdecl global/static function call
 template <class R, class... A> inline R Call(uintptr_t fn, A... a) {
     return reinterpret_cast<R(__cdecl*)(A...)>(fn)(a...);
 }
 
-// __thiscall member function call emulated via __fastcall (ECX = this, EDX = 0, stack args right-to-left, callee cleans)
 template <class R, class... A> inline R ThisCall(uintptr_t fn, uintptr_t self, A... a) {
     return reinterpret_cast<R(__fastcall*)(uintptr_t, uintptr_t, A...)>(fn)(self, 0, a...);
 }
 
-// Virtual table entry at byte offset (slot * 4 on x86)
 inline uintptr_t Virtual(uintptr_t object, uint32_t byteOffset) {
     return Read<uintptr_t>(Read<uintptr_t>(object) + byteOffset);
 }
 
-// Game BSSpinLock (recursive per thread: owner thread id at +0, hold count at +4)
 inline void Lock(uintptr_t at) {
     if (HasAddr(aSpinLock)) ThisCall<void>(Addr(aSpinLock), at, static_cast<const char*>(nullptr));
 }
@@ -126,6 +124,13 @@ void CheckWatchedSites();
 void InstallRollover();
 void NoStackDumps();
 void InstallErrorSkipFormat();
+
+inline bool g_noStackDumpsOn = false;
+inline bool g_rolloverOn = false;
+inline volatile bool g_adaptiveBudget = true;
+inline volatile float g_maxExtraBudgetMs = 1.5f;
+inline bool g_errSkipOn = false;
+inline volatile LONG g_lastMsgWaiting = 0;
 
 // --- FastMode (FastMode.cpp, Tests.cpp) ---------------------------------------------------------------------------
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };
