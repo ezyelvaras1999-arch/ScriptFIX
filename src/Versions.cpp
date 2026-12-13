@@ -34,7 +34,10 @@ constexpr Offsets kOffSLE = {
     0   // vmLogger
 };
 
+// SKSE 1.7.3 reports TESV.exe 1.9.32.0 runtimeVersion as 0x09200000 (seen in skse.log).
+// Keep 0x01090200 as an alias just in case a custom loader uses the newer packing format.
 constexpr Version kVersions[] = {
+    {0x09200000u, "1.9.32.0 (LE)", kAtSLE, nullptr, 0, kOffSLE, {}},
     {Runtime(1, 9, 32), "1.9.32.0 (LE)", kAtSLE, nullptr, 0, kOffSLE, {}},
 };
 
@@ -54,7 +57,7 @@ const char* AtName(At a) {
 
 const Version* FindVersion(uint32_t runtime) {
     for (const Version& v : kVersions)
-        if (v.runtime == (runtime & ~0xFu)) return &v;
+        if (v.runtime == runtime || v.runtime == (runtime & ~0xFu)) return &v;
     return nullptr;
 }
 
