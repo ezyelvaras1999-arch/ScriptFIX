@@ -127,6 +127,19 @@ inline bool g_errSkipInstalled = false;
 inline volatile bool g_errSkipOn = false;
 inline volatile LONG g_lastMsgWaiting = 0;
 
+// --- OpenPapyrus Phase 1 surgical fixes (Phase1.cpp) --------------------------------------------------------------
+void InstallPhase1Fixes();
+void SetGcBugFix(bool on);
+void SetArrayCreateCap(bool on);
+void SetSafeIntDiv(bool on);
+
+inline bool g_gcFixInstalled = false;
+inline volatile bool g_gcFixOn = false;
+inline bool g_arrayCapAvailable = false;
+inline volatile bool g_arrayCapOn = false;
+inline bool g_safeIntDivInstalled = false;
+inline volatile bool g_safeIntDivOn = false;
+
 // --- Independent HUD Monitor Settings -----------------------------------------------------------------------------
 inline volatile bool g_hudEnabled = false;
 inline volatile int g_hudX = -1;

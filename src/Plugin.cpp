@@ -1,5 +1,5 @@
 // Script Latency Fix LE 1.1.0: SKSE 1.7.3 plugin for Skyrim Legendary Edition (1.9.32.0, 32-bit x86).
-// Backport of Script Latency Fix NG with AdaptiveBudget optimization for weaker PCs and KHA-OS live monitor.
+// Backport of Script Latency Fix NG with AdaptiveBudget optimization, OpenPapyrus Phase 1 fixes, and KHA-OS live HUD.
 #include "Common.h"
 #include <shlobj.h>
 #include <cstdarg>
@@ -80,6 +80,13 @@ void SaveIniSettings() {
     if (g_errSkipInstalled)
         WritePrivateProfileStringA("ScriptLatencyFixLE", "ErrorSkipFormat", g_errSkipOn ? "1" : "0", ini);
 
+    if (g_gcFixInstalled)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "GCBugFix", g_gcFixOn ? "1" : "0", ini);
+    if (g_arrayCapAvailable)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "ArrayCreateCap", g_arrayCapOn ? "1" : "0", ini);
+    if (g_safeIntDivInstalled)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "SafeIntDiv", g_safeIntDivOn ? "1" : "0", ini);
+
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudEnabled", g_hudEnabled ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudX));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudX", buf, ini);
@@ -88,9 +95,10 @@ void SaveIniSettings() {
     snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_hudScale));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudScale", buf, ini);
 
-    Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
+    Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d GCBugFix=%d ArrayCreateCap=%d SafeIntDiv=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
          g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0,
          static_cast<double>(g_maxExtraBudgetMs), g_errSkipOn ? 1 : 0,
+         g_gcFixOn ? 1 : 0, g_arrayCapOn ? 1 : 0, g_safeIntDivOn ? 1 : 0,
          g_hudEnabled ? 1 : 0, static_cast<int>(g_hudX), static_cast<int>(g_hudY), static_cast<double>(g_hudScale));
 }
 
@@ -136,6 +144,7 @@ void Install() {
     NoStackDumps();
     InstallErrorSkipFormat();
     InstallRollover();
+    InstallPhase1Fixes();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
