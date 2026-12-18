@@ -1,25 +1,31 @@
-// Low-overhead main-thread DLL CPU sampling profiler for Skyrim LE 1.9.32.0 (32-bit x86).
-// Samples the game's main/render thread EIP periodically and attributes CPU time to loaded DLL modules.
+// Low-overhead main-thread DLL CPU, Blame (stack walk), Hitch-only & Frame Timeline profiler for Skyrim LE (32-bit x86).
 #include "Common.h"
 #include <tlhelp32.h>
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 namespace ws {
 namespace {
 constexpr int kMaxModules = 192;
-constexpr int kMaxDllEntries = 128;
+constexpr int kMaxDllEntries = kMaxAllDlls;
+constexpr const char* kBucketNames[kDllBuckets] = {"TESV Engine", "SKSE / Mods", "Render / D3D9", "Driver GPU", "Wait / Kernel"};
 
 struct ModRange {
     uintptr_t base;
     uintptr_t end;
+    uint8_t bucket;
     char name[48];
 };
 
 struct DllEntry {
     char name[48];
-    volatile LONG64 hits;
+    uint8_t bucket;
+    LONG64 hits;
+    LONG64 blameHits;
+    LONG64 hitchHits;
+    LONG64 blameHitchHits;
 };
 
 ModRange g_mods[kMaxModules] = {};
@@ -32,8 +38,55 @@ HANDLE g_mainThread = nullptr;
 DWORD g_mainTid = 0;
 HANDLE g_samplerThread = nullptr;
 volatile LONG g_stopSampler = 0;
-volatile LONG64 g_totalHits = 0;
+
+LONG64 g_totalHits = 0;
+LONG64 g_totalBlameHits = 0;
+LONG64 g_totalHitchHits = 0;
+LONG64 g_totalBlameHitchHits = 0;
 DWORD g_lastSnapMs = 0;
+
+// Frame timeline ring
+SRWLOCK g_frameLock = SRWLOCK_INIT;
+float g_frameRing[kFrameHistory] = {};
+int g_frameHead = 0;
+int g_frameCount = 0;
+volatile float g_lastFrameMs = 16.67f;
+volatile LONG g_hitchCount = 0;
+DWORD g_lastHitchLogMs = 0;
+DWORD g_lastQueueLogMs = 0;
+
+// Real-Time Log ring
+SRWLOCK g_logLock = SRWLOCK_INIT;
+LogEvent g_logRing[kMaxLogEvents] = {};
+int g_logHead = 0;
+int g_logCount = 0;
+
+bool StartsWithI(const char* s, const char* prefix) {
+    while (*prefix) {
+        char a = *s++, b = *prefix++;
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return false;
+    }
+    return true;
+}
+
+uint8_t ClassifyModule(const char* name) {
+    if (StartsWithI(name, "tesv.exe") || StartsWithI(name, "skyrim")) return 0;  // TESV Engine
+    if (StartsWithI(name, "d3d9") || StartsWithI(name, "d3dx9") || StartsWithI(name, "dxgi") ||
+        StartsWithI(name, "enb") || StartsWithI(name, "reshade") || StartsWithI(name, "sweetfx"))
+        return 2;  // Render / D3D9 / ENB
+    if (StartsWithI(name, "nvd3dum") || StartsWithI(name, "nvapi") || StartsWithI(name, "nvwgf2um") ||
+        StartsWithI(name, "atidxx") || StartsWithI(name, "aticfx") || StartsWithI(name, "atiumd") ||
+        StartsWithI(name, "igdum") || StartsWithI(name, "igd10"))
+        return 3;  // Driver GPU
+    if (StartsWithI(name, "ntdll") || StartsWithI(name, "kernel32") || StartsWithI(name, "kernelbase") ||
+        StartsWithI(name, "win32u") || StartsWithI(name, "user32") || StartsWithI(name, "gdi32") ||
+        StartsWithI(name, "ucrtbase") || StartsWithI(name, "msvcrt") || StartsWithI(name, "msvcp") ||
+        StartsWithI(name, "vcruntime") || StartsWithI(name, "combase") || StartsWithI(name, "ole32"))
+        return 4;  // Wait / Kernel / System
+    return 1;      // SKSE / Mods
+}
 
 void RefreshModuleMap() {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
@@ -49,6 +102,7 @@ void RefreshModuleMap() {
             tmp[count].base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
             tmp[count].end = tmp[count].base + static_cast<uintptr_t>(me.modBaseSize);
             strncpy_s(tmp[count].name, sizeof tmp[count].name, me.szModule, _TRUNCATE);
+            tmp[count].bucket = ClassifyModule(tmp[count].name);
             ++count;
         } while (Module32Next(snap, &me));
     }
@@ -62,41 +116,54 @@ void RefreshModuleMap() {
     g_lastModRefresh = GetTickCount();
 }
 
-bool LookupModule(uintptr_t addr, char* out, size_t cap) {
+int LookupModuleIdxLocked(uintptr_t addr) {
     int lo = 0, hi = g_modCount - 1;
     while (lo <= hi) {
         const int mid = (lo + hi) >> 1;
         if (addr < g_mods[mid].base) hi = mid - 1;
         else if (addr >= g_mods[mid].end) lo = mid + 1;
-        else {
-            strncpy_s(out, cap, g_mods[mid].name, _TRUNCATE);
-            return true;
-        }
+        else return mid;
     }
-    return false;
+    return -1;
 }
 
-void RecordDllHit(const char* name) {
-    AcquireSRWLockExclusive(&g_dllLock);
+DllEntry* FindOrAddDllLocked(const char* name, uint8_t bucket) {
     int empty = -1;
     for (int i = 0; i < kMaxDllEntries; ++i) {
         if (g_dllEntries[i].name[0] == 0) {
             if (empty < 0) empty = i;
             continue;
         }
-        if (_stricmp(g_dllEntries[i].name, name) == 0) {
-            g_dllEntries[i].hits += 1;
-            g_totalHits += 1;
-            ReleaseSRWLockExclusive(&g_dllLock);
-            return;
-        }
+        if (_stricmp(g_dllEntries[i].name, name) == 0) return &g_dllEntries[i];
     }
     if (empty >= 0) {
-        strncpy_s(g_dllEntries[empty].name, sizeof g_dllEntries[empty].name, name, _TRUNCATE);
-        g_dllEntries[empty].hits = 1;
-        g_totalHits += 1;
+        DllEntry& e = g_dllEntries[empty];
+        memset(&e, 0, sizeof e);
+        strncpy_s(e.name, sizeof e.name, name, _TRUNCATE);
+        e.bucket = bucket;
+        return &e;
     }
-    ReleaseSRWLockExclusive(&g_dllLock);
+    return nullptr;
+}
+
+void SafeSampleStack(const CONTEXT& ctx, uintptr_t* addrs, int& outCount) {
+    outCount = 0;
+    addrs[outCount++] = static_cast<uintptr_t>(ctx.Eip);
+    const uintptr_t sp = static_cast<uintptr_t>(ctx.Esp);
+    uintptr_t bp = static_cast<uintptr_t>(ctx.Ebp);
+    __try {
+        // Walk EBP frame chain first (cleanest blame attribution)
+        for (int i = 0; i < 14 && outCount < 16; ++i) {
+            if (bp < sp || bp > sp + 0x20000 || (bp & 3) != 0) break;
+            const uintptr_t nextBp = *reinterpret_cast<const uintptr_t*>(bp);
+            const uintptr_t retAddr = *reinterpret_cast<const uintptr_t*>(bp + 4);
+            if (retAddr < 0x10000) break;
+            addrs[outCount++] = retAddr;
+            if (nextBp <= bp) break;
+            bp = nextBp;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
 DWORD WINAPI SamplerLoop(void*) {
@@ -107,25 +174,183 @@ DWORD WINAPI SamplerLoop(void*) {
         const DWORD now = GetTickCount();
         if (g_modCount == 0 || (now - g_lastModRefresh) > 5000) RefreshModuleMap();
 
+        const bool isHitch = g_lastFrameMs >= g_hitchThresholdMs;
+
         if (SuspendThread(g_mainThread) == static_cast<DWORD>(-1)) continue;
         CONTEXT ctx = {};
         ctx.ContextFlags = CONTEXT_CONTROL;
         const BOOL ok = GetThreadContext(g_mainThread, &ctx);
+        uintptr_t stackAddrs[16];
+        int stackCount = 0;
+        if (ok) SafeSampleStack(ctx, stackAddrs, stackCount);
         ResumeThread(g_mainThread);
-        if (!ok) continue;
+        if (!ok || stackCount <= 0) continue;
 
-        char modName[48];
-        bool found = false;
+        char selfName[48] = "(other/kernel)";
+        uint8_t selfBucket = 4;
+        char blameName[48] = "";
+        uint8_t blameBucket = 0;
+        bool hasBlame = false;
+
         AcquireSRWLockShared(&g_dllLock);
-        found = LookupModule(static_cast<uintptr_t>(ctx.Eip), modName, sizeof modName);
+        const int selfIdx = LookupModuleIdxLocked(stackAddrs[0]);
+        if (selfIdx >= 0) {
+            strncpy_s(selfName, sizeof selfName, g_mods[selfIdx].name, _TRUNCATE);
+            selfBucket = g_mods[selfIdx].bucket;
+            if (selfBucket == 1 || selfBucket == 2 || selfBucket == 3) {
+                strncpy_s(blameName, sizeof blameName, selfName, _TRUNCATE);
+                blameBucket = selfBucket;
+                hasBlame = true;
+            }
+        }
+        if (!hasBlame) {
+            // Walk up the stack to attribute the first non-TESV / non-system module (SKSE plugin, ENB, GPU driver)
+            for (int i = 1; i < stackCount; ++i) {
+                const int mi = LookupModuleIdxLocked(stackAddrs[i]);
+                if (mi >= 0 && (g_mods[mi].bucket == 1 || g_mods[mi].bucket == 2 || g_mods[mi].bucket == 3)) {
+                    strncpy_s(blameName, sizeof blameName, g_mods[mi].name, _TRUNCATE);
+                    blameBucket = g_mods[mi].bucket;
+                    hasBlame = true;
+                    break;
+                }
+            }
+        }
         ReleaseSRWLockShared(&g_dllLock);
-        if (found) RecordDllHit(modName);
-        else RecordDllHit("(other/kernel)");
+
+        if (!hasBlame) {
+            strncpy_s(blameName, sizeof blameName, selfName, _TRUNCATE);
+            blameBucket = selfBucket;
+        }
+
+        AcquireSRWLockExclusive(&g_dllLock);
+        if (DllEntry* e = FindOrAddDllLocked(selfName, selfBucket)) {
+            e->hits += 1;
+            g_totalHits += 1;
+            if (isHitch) {
+                e->hitchHits += 1;
+                g_totalHitchHits += 1;
+            }
+        }
+        if (DllEntry* b = FindOrAddDllLocked(blameName, blameBucket)) {
+            b->blameHits += 1;
+            g_totalBlameHits += 1;
+            if (isHitch) {
+                b->blameHitchHits += 1;
+                g_totalBlameHitchHits += 1;
+            }
+        }
+        ReleaseSRWLockExclusive(&g_dllLock);
     }
     return 0;
 }
 }  // namespace
 
+// --- Real-Time Log & Frame Timeline ---------------------------------------------------------------------------------
+void PushLogEvent(uint8_t kind, float ms, const char* fmt, ...) {
+    if (g_logPaused) return;
+    char msg[112];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(msg, sizeof msg, _TRUNCATE, fmt, ap);
+    va_end(ap);
+
+    AcquireSRWLockExclusive(&g_logLock);
+    LogEvent& ev = g_logRing[g_logHead];
+    ev.tickMs = GetTickCount();
+    ev.kind = kind;
+    ev.ms = ms;
+    strncpy_s(ev.msg, sizeof ev.msg, msg, _TRUNCATE);
+    g_logHead = (g_logHead + 1) % kMaxLogEvents;
+    if (g_logCount < kMaxLogEvents) ++g_logCount;
+    ReleaseSRWLockExclusive(&g_logLock);
+}
+
+int CopyLogEvents(LogEvent* out, int maxOut) {
+    if (!out || maxOut <= 0) return 0;
+    AcquireSRWLockShared(&g_logLock);
+    const int n = g_logCount < maxOut ? g_logCount : maxOut;
+    for (int i = 0; i < n; ++i) {
+        int idx = g_logHead - 1 - i;
+        if (idx < 0) idx += kMaxLogEvents;
+        out[i] = g_logRing[idx];
+    }
+    ReleaseSRWLockShared(&g_logLock);
+    return n;
+}
+
+void ClearLogEvents() {
+    AcquireSRWLockExclusive(&g_logLock);
+    g_logHead = 0;
+    g_logCount = 0;
+    ReleaseSRWLockExclusive(&g_logLock);
+}
+
+void RecordFrameTimeMs(float dtMs) {
+    if (dtMs <= 0.0f || dtMs > 5000.0f) return;
+    g_lastFrameMs = dtMs;
+
+    AcquireSRWLockExclusive(&g_frameLock);
+    g_frameRing[g_frameHead] = dtMs;
+    g_frameHead = (g_frameHead + 1) % kFrameHistory;
+    if (g_frameCount < kFrameHistory) ++g_frameCount;
+    ReleaseSRWLockExclusive(&g_frameLock);
+
+    if (dtMs >= g_hitchThresholdMs) {
+        InterlockedIncrement(&g_hitchCount);
+        const DWORD now = GetTickCount();
+        if (now - g_lastHitchLogMs >= 250u || dtMs >= 60.0f) {
+            g_lastHitchLogMs = now;
+            const LONG wait = g_lastMsgWaiting;
+            PushLogEvent(lkHitch, dtMs, "Frame %.1f ms (%.0f FPS) msgWait=%ld", dtMs, 1000.0f / dtMs, wait);
+        }
+    }
+    const LONG wait = g_lastMsgWaiting;
+    if (wait >= 200) {
+        const DWORD now = GetTickCount();
+        if (now - g_lastQueueLogMs >= 2000u) {
+            g_lastQueueLogMs = now;
+            PushLogEvent(lkQueue, static_cast<float>(wait), "Fila Papyrus alta: msgWaiting=%ld", wait);
+        }
+    }
+}
+
+int CopyFrameHistory(float* out, int maxOut) {
+    if (!out || maxOut <= 0) return 0;
+    AcquireSRWLockShared(&g_frameLock);
+    const int n = g_frameCount < maxOut ? g_frameCount : maxOut;
+    const int start = (g_frameHead - n + kFrameHistory) % kFrameHistory;
+    for (int i = 0; i < n; ++i) out[i] = g_frameRing[(start + i) % kFrameHistory];
+    ReleaseSRWLockShared(&g_frameLock);
+    return n;
+}
+
+FrameStats GetFrameStats() {
+    float buf[kFrameHistory];
+    const int n = CopyFrameHistory(buf, kFrameHistory);
+    FrameStats s = {};
+    s.hitchCount = static_cast<uint32_t>(g_hitchCount);
+    if (n <= 0) return s;
+
+    s.curMs = buf[n - 1];
+    double sum = 0.0;
+    float worst = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        sum += buf[i];
+        if (buf[i] > worst) worst = buf[i];
+    }
+    s.avgMs = static_cast<float>(sum / n);
+    s.worstMs = worst;
+    s.fps = s.avgMs > 0.01f ? 1000.0f / s.avgMs : 0.0f;
+
+    std::sort(buf, buf + n);
+    const int i95 = static_cast<int>(n * 0.95f);
+    const int i99 = static_cast<int>(n * 0.99f);
+    s.p95Ms = buf[i95 >= n ? n - 1 : i95];
+    s.p99Ms = buf[i99 >= n ? n - 1 : i99];
+    return s;
+}
+
+// --- DLL Profiler API -----------------------------------------------------------------------------------------------
 void NotifyDllProfilerMainThread() {
     if (InterlockedCompareExchangePointer(reinterpret_cast<PVOID volatile*>(&g_mainThread), nullptr, nullptr) != nullptr)
         return;
@@ -148,13 +373,16 @@ void InstallDllProfiler() {
     if (dn < 2) dn = 2;
     if (dn > kMaxTopDlls) dn = kMaxTopDlls;
     g_hudTopDllsCount = dn;
+    g_hitchThresholdMs = IniFloat("HitchThresholdMs", 25.0f);
+    if (g_hitchThresholdMs < 10.0f) g_hitchThresholdMs = 10.0f;
     RefreshModuleMap();
     if (!g_samplerThread) {
         g_samplerThread = CreateThread(nullptr, 0, &SamplerLoop, nullptr, 0, nullptr);
         if (g_samplerThread) {
             SetThreadPriority(g_samplerThread, THREAD_PRIORITY_BELOW_NORMAL);
             g_dllProfilerInstalled = true;
-            Line("DllProfiler: ready (active=%d, hudTopDlls=%d)", g_dllProfilerOn ? 1 : 0, g_hudShowTopDlls ? 1 : 0);
+            Line("DllProfiler: ready (active=%d, hudTopDlls=%d, hitchMs=%.0f)",
+                 g_dllProfilerOn ? 1 : 0, g_hudShowTopDlls ? 1 : 0, g_hitchThresholdMs);
         } else {
             Line("DllProfiler: CreateThread failed: off");
         }
@@ -165,38 +393,103 @@ void ResetDllProfiler() {
     AcquireSRWLockExclusive(&g_dllLock);
     memset(g_dllEntries, 0, sizeof g_dllEntries);
     g_totalHits = 0;
+    g_totalBlameHits = 0;
+    g_totalHitchHits = 0;
+    g_totalBlameHitchHits = 0;
     g_topDllCount = 0;
     ReleaseSRWLockExclusive(&g_dllLock);
+
+    AcquireSRWLockExclusive(&g_frameLock);
+    g_frameHead = 0;
+    g_frameCount = 0;
+    g_hitchCount = 0;
+    ReleaseSRWLockExclusive(&g_frameLock);
+}
+
+int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame) {
+    if (!out || maxOut <= 0) return 0;
+    struct Temp {
+        char name[48];
+        uint8_t bucket;
+        LONG64 hits, blameHits, hitchHits, blameHitchHits;
+    };
+    Temp tmp[kMaxDllEntries];
+    int count = 0;
+    LONG64 tot = 0, totB = 0, totH = 0, totBH = 0;
+
+    AcquireSRWLockShared(&g_dllLock);
+    tot = g_totalHits;
+    totB = g_totalBlameHits;
+    totH = g_totalHitchHits;
+    totBH = g_totalBlameHitchHits;
+    for (int i = 0; i < kMaxDllEntries; ++i) {
+        const DllEntry& e = g_dllEntries[i];
+        if (e.name[0] == 0) continue;
+        const LONG64 h = hitchOnly ? (useBlame ? e.blameHitchHits : e.hitchHits) : (useBlame ? e.blameHits : e.hits);
+        if (h <= 0) continue;
+        Temp& t = tmp[count++];
+        strncpy_s(t.name, sizeof t.name, e.name, _TRUNCATE);
+        t.bucket = e.bucket;
+        t.hits = e.hits;
+        t.blameHits = e.blameHits;
+        t.hitchHits = e.hitchHits;
+        t.blameHitchHits = e.blameHitchHits;
+    }
+    ReleaseSRWLockShared(&g_dllLock);
+
+    std::sort(tmp, tmp + count, [hitchOnly, useBlame](const Temp& a, const Temp& b) {
+        const LONG64 va = hitchOnly ? (useBlame ? a.blameHitchHits : a.hitchHits) : (useBlame ? a.blameHits : a.hits);
+        const LONG64 vb = hitchOnly ? (useBlame ? b.blameHitchHits : b.hitchHits) : (useBlame ? b.blameHits : b.hits);
+        return va > vb;
+    });
+
+    const int n = count > maxOut ? maxOut : count;
+    for (int i = 0; i < n; ++i) {
+        TopDllInfo& d = out[i];
+        strncpy_s(d.name, sizeof d.name, tmp[i].name, _TRUNCATE);
+        d.bucket = tmp[i].bucket;
+        d.hits = tmp[i].hits;
+        d.sharePct = tot > 0 ? static_cast<float>(100.0 * tmp[i].hits / tot) : 0.0f;
+        d.blameHits = tmp[i].blameHits;
+        d.blamePct = totB > 0 ? static_cast<float>(100.0 * tmp[i].blameHits / totB) : 0.0f;
+        d.hitchHits = hitchOnly && useBlame ? tmp[i].blameHitchHits : tmp[i].hitchHits;
+        const LONG64 hDen = hitchOnly && useBlame ? totBH : totH;
+        d.hitchPct = hDen > 0 ? static_cast<float>(100.0 * d.hitchHits / hDen) : 0.0f;
+    }
+    return n;
+}
+
+void GetDllBuckets(BucketStat out[kDllBuckets]) {
+    for (int i = 0; i < kDllBuckets; ++i) {
+        out[i].name = kBucketNames[i];
+        out[i].hits = 0;
+        out[i].sharePct = 0.0f;
+        out[i].hitchHits = 0;
+        out[i].hitchPct = 0.0f;
+    }
+    LONG64 tot = 0, totH = 0;
+    AcquireSRWLockShared(&g_dllLock);
+    for (int i = 0; i < kMaxDllEntries; ++i) {
+        const DllEntry& e = g_dllEntries[i];
+        if (e.name[0] == 0) continue;
+        const uint8_t b = e.bucket < kDllBuckets ? e.bucket : 4;
+        out[b].hits += e.blameHits;
+        tot += e.blameHits;
+        out[b].hitchHits += e.blameHitchHits;
+        totH += e.blameHitchHits;
+    }
+    ReleaseSRWLockShared(&g_dllLock);
+    for (int i = 0; i < kDllBuckets; ++i) {
+        out[i].sharePct = tot > 0 ? static_cast<float>(100.0 * out[i].hits / tot) : 0.0f;
+        out[i].hitchPct = totH > 0 ? static_cast<float>(100.0 * out[i].hitchHits / totH) : 0.0f;
+    }
 }
 
 void RefreshDllProfilerSnapshot() {
     const DWORD now = GetTickCount();
     if ((now - g_lastSnapMs) < 500) return;
     g_lastSnapMs = now;
-
-    struct Temp { char name[48]; LONG64 hits; };
-    Temp tmp[kMaxDllEntries];
-    int count = 0;
-    LONG64 total = 0;
-
-    AcquireSRWLockShared(&g_dllLock);
-    total = g_totalHits;
-    for (int i = 0; i < kMaxDllEntries; ++i) {
-        if (g_dllEntries[i].name[0] == 0 || g_dllEntries[i].hits <= 0) continue;
-        strncpy_s(tmp[count].name, sizeof tmp[count].name, g_dllEntries[i].name, _TRUNCATE);
-        tmp[count].hits = g_dllEntries[i].hits;
-        ++count;
-    }
-    ReleaseSRWLockShared(&g_dllLock);
-
-    std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.hits > b.hits; });
-    const int n = count > kMaxTopDlls ? kMaxTopDlls : count;
-    for (int i = 0; i < n; ++i) {
-        strncpy_s(g_topDlls[i].name, sizeof g_topDlls[i].name, tmp[i].name, _TRUNCATE);
-        g_topDlls[i].hits = tmp[i].hits;
-        g_topDlls[i].sharePct = total > 0 ? static_cast<float>((static_cast<double>(tmp[i].hits) / static_cast<double>(total)) * 100.0) : 0.0f;
-    }
-    g_topDllCount = n;
+    g_topDllCount = CopyAllDlls(g_topDlls, kMaxTopDlls, false, true);
 }
 
 }  // namespace ws

@@ -1,4 +1,4 @@
-// KHA-OS configuration menu & persistent DX9 HUD overlay with Open Papyrus Profiler adaptation.
+// KHA-OS configuration menu, persistent DX9 HUD overlay & Real-Time Log / Analyzer.
 #include "Common.h"
 #include "KhaosAPI.h"
 #include "KhaosThemeAPI.h"
@@ -25,6 +25,18 @@ bool g_positioned = false, g_dragging = false, g_draggingHud = false;
 bool g_savedFlash = false, g_csvFlash = false;
 bool g_mouseCaptured = false;
 
+// Full Real-Time Log & Analyzer state
+int g_fpTab = 0;  // 0=Visao Geral, 1=Papyrus, 2=DLLs & FPS, 3=Log Tempo Real
+bool g_fpRolling = false;
+int g_fpScriptSort = 0;  // 0=Total%, 1=Avg, 2=Max, 3=Calls/s, 4=Slices
+bool g_fpDllHitch = false;
+bool g_fpDllBlame = true;
+int g_fpScroll[4] = {};
+ws::TopScriptInfo g_fpScripts[ws::kMaxAllScripts] = {};
+ws::TopDllInfo g_fpDlls[ws::kMaxAllDlls] = {};
+ws::LogEvent g_fpLogs[ws::kMaxLogEvents] = {};
+float g_fpFrames[ws::kFrameHistory] = {};
+
 IDirect3DDevice9* g_device = nullptr;
 IDirect3DTexture9* g_atlas = nullptr;
 float g_advance[128] = {};
@@ -42,7 +54,7 @@ constexpr int kGraphPoints = 240;  // 60 seconds @ 4 Hz
 float g_fps = 0.0f, g_frameMs = 0.0f;
 float g_graphQueue[kGraphPoints] = {};
 int g_graphN = 0;
-LONG64 g_lastSampleTick = 0, g_frameCount = 0, g_freq = 1;
+LONG64 g_lastSampleTick = 0, g_lastFrameTick = 0, g_frameCount = 0, g_freq = 1;
 LONG64 g_prevRollCalls = 0, g_prevAdaptCalls = 0;
 float g_rollRate = 0.0f, g_adaptRate = 0.0f;
 
@@ -56,6 +68,7 @@ DWORD g_colBtn = 0xFF344657;
 DWORD g_colSwitchOn = 0xFF31513D;   // Green rectangle matching Guardar
 DWORD g_colSwitchOff = 0xFF573A3A;  // Red rectangle for OFF
 DWORD g_colGood = 0xFF8FD18F;
+DWORD g_colWarn = 0xFFE8C868;
 DWORD g_colBad = 0xFFE58A8A;
 DWORD g_colPlot = 0xFF6EC1E4;
 uint32_t g_lastThemeGen = 0;
@@ -135,6 +148,39 @@ void GetHudRect(int screenW, int screenH, int& hx, int& hy, int& hw, int& hh) {
     if (hy < 0) hy = 0;
     if (hx + hw > screenW) hx = screenW - hw;
     if (hy + hh > screenH) hy = screenH - hh;
+}
+
+void GetFullRect(int screenW, int screenH, int& fx, int& fy, int& fw, int& fh) {
+    fw = static_cast<int>(screenW * 0.90f);
+    fh = static_cast<int>(screenH * 0.88f);
+    if (fw > screenW - 24) fw = screenW - 24;
+    if (fh > screenH - 24) fh = screenH - 24;
+    if (fw < 560) fw = screenW;
+    if (fh < 380) fh = screenH;
+    fx = (screenW - fw) / 2;
+    fy = (screenH - fh) / 2;
+}
+
+const char* BucketLabel(uint8_t b) {
+    switch (b) {
+        case 0: return "TESV Engine";
+        case 1: return "SKSE / Mods";
+        case 2: return "Render / D3D9";
+        case 3: return "Driver GPU";
+        case 4: return "Wait / Kernel";
+        default: return "Outro";
+    }
+}
+
+DWORD BucketColor(uint8_t b) {
+    switch (b) {
+        case 0: return g_colPlot;
+        case 1: return g_colAccent;
+        case 2: return g_colGood;
+        case 3: return g_colBad;
+        case 4: return g_colWarn;
+        default: return g_colMuted;
+    }
 }
 
 bool BuildAtlas(IDirect3DDevice9* device) {
@@ -290,7 +336,15 @@ void SampleTelemetry() {
         QueryPerformanceFrequency(&f);
         g_freq = f.QuadPart > 0 ? f.QuadPart : 1;
         g_lastSampleTick = now.QuadPart;
+        g_lastFrameTick = now.QuadPart;
     }
+
+    if (g_lastFrameTick != 0 && now.QuadPart > g_lastFrameTick) {
+        const float dtMs = static_cast<float>(static_cast<double>(now.QuadPart - g_lastFrameTick) * 1000.0 / static_cast<double>(g_freq));
+        if (dtMs > 0.05f && dtMs < 5000.0f) ws::RecordFrameTimeMs(dtMs);
+    }
+    g_lastFrameTick = now.QuadPart;
+
     ++g_frameCount;
     const double dt = static_cast<double>(now.QuadPart - g_lastSampleTick) / static_cast<double>(g_freq);
     if (dt < 0.25) return;
@@ -329,8 +383,318 @@ void ResetStats() {
     g_prevRollCalls = 0;
     g_prevAdaptCalls = 0;
     g_graphN = 0;
+    for (int i = 0; i < 4; ++i) g_fpScroll[i] = 0;
     ws::ResetProfiler();
     ws::ResetDllProfiler();
+    ws::ClearLogEvents();
+}
+
+void RenderBucketBars(float x, float y, float w, float rowH, float fontPx) {
+    ws::BucketStat bs[ws::kDllBuckets] = {};
+    ws::GetDllBuckets(bs);
+    const float labelW = 128.0f;
+    const float valW = 148.0f;
+    const float barX = x + labelW;
+    const float barW = w - labelW - valW;
+    char buf[96];
+
+    for (int i = 0; i < ws::kDllBuckets; ++i) {
+        const float ry = y + i * rowH;
+        const float bh = rowH - 6.0f;
+        AddText(x, ry + 1.0f, labelW - 6.0f, g_colText, bs[i].name ? bs[i].name : BucketLabel(static_cast<uint8_t>(i)), fontPx);
+        if (barW > 40.0f) {
+            AddRect(barX, ry + 2.0f, barW, bh, 0xA0090C10);
+            float pAll = bs[i].sharePct;
+            if (pAll < 0.0f) pAll = 0.0f;
+            if (pAll > 100.0f) pAll = 100.0f;
+            float pHitch = bs[i].hitchPct;
+            if (pHitch < 0.0f) pHitch = 0.0f;
+            if (pHitch > 100.0f) pHitch = 100.0f;
+            const float halfH = bh * 0.46f;
+            if (pAll > 0.2f) AddRect(barX, ry + 2.0f, barW * (pAll / 100.0f), halfH, BucketColor(static_cast<uint8_t>(i)));
+            if (pHitch > 0.2f) AddRect(barX, ry + 2.0f + halfH + 1.0f, barW * (pHitch / 100.0f), halfH, g_colBad);
+        }
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "G:%4.1f%%  H:%4.1f%%", bs[i].sharePct, bs[i].hitchPct);
+        AddText(x + w - valW + 8.0f, ry + 1.0f, valW - 8.0f, g_colMuted, buf, fontPx - 1.0f);
+    }
+}
+
+void RenderFullProfiler(int screenW, int screenH) {
+    int fx, fy, fw, fh;
+    GetFullRect(screenW, screenH, fx, fy, fw, fh);
+    const float x = static_cast<float>(fx), y = static_cast<float>(fy);
+    const float w = static_cast<float>(fw), h = static_cast<float>(fh);
+    const float pad = 16.0f;
+    char buf[220];
+
+    // Backdrop + frame
+    AddRect(0.0f, 0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0x8006090D);
+    AddRect(x, y, w, h, 0xF5141B23);
+    AddRect(x, y, w, 3.0f, g_colAccent);
+
+    // Header
+    AddText(x + pad, y + 10.0f, w - 120.0f, g_colAccent, "REAL-TIME LOG & ANALYZER  |  SCRIPT LATENCY FIX LE", 18.0f);
+    AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 26.0f, g_colSwitchOff);
+    AddText(x + w - 29.0f, y + 8.0f, 18.0f, 0xFFFFFFFF, "X", 16.0f);
+
+    // Tabs (4)
+    const char* tabs[4] = {"Visao Geral", "Papyrus", "DLLs & FPS", "Log Tempo Real"};
+    const float tabY = y + 40.0f, tabH = 30.0f, tabGap = 6.0f;
+    const float tabW = (w - pad * 2.0f - tabGap * 3.0f) / 4.0f;
+    for (int t = 0; t < 4; ++t) {
+        const float tx = x + pad + t * (tabW + tabGap);
+        const bool active = (g_fpTab == t);
+        AddRect(tx, tabY, tabW, tabH, active ? g_colBtn : g_colHeader);
+        if (active) AddRect(tx, tabY + tabH - 2.5f, tabW, 2.5f, g_colAccent);
+        AddText(tx + 14.0f, tabY + 6.0f, tabW - 24.0f, active ? g_colText : g_colMuted, tabs[t], 15.0f);
+    }
+
+    const float cy = tabY + tabH + 12.0f;
+    const float ch = h - (cy - y) - 34.0f;
+    const float cw = w - pad * 2.0f;
+    const float cx = x + pad;
+
+    if (g_fpTab == 0) {
+        // --- Tab 0: Visao Geral ---
+        const ws::FrameStats fs = ws::GetFrameStats();
+        const int nFrames = ws::CopyFrameHistory(g_fpFrames, ws::kFrameHistory);
+        const float hitchMs = ws::g_hitchThresholdMs;
+
+        _snprintf_s(buf, sizeof buf, _TRUNCATE,
+                    "FPS: %.1f  |  Cur: %.1fms  Avg: %.1fms  p95: %.1fms  p99: %.1fms  Worst: %.1fms  |  Hitches (>=%.0fms): %u",
+                    fs.fps, fs.curMs, fs.avgMs, fs.p95Ms, fs.p99Ms, fs.worstMs, hitchMs, fs.hitchCount);
+        AddText(cx, cy, cw, g_colText, buf, 14.0f);
+
+        // 240-frame bar chart
+        const float gx = cx, gy = cy + 24.0f;
+        const float gh = (ch * 0.40f > 190.0f) ? 190.0f : (ch * 0.40f < 100.0f ? 100.0f : ch * 0.40f);
+        AddRect(gx, gy, cw, gh, 0xC0090C10);
+
+        float maxMs = hitchMs * 1.6f;
+        if (maxMs < 35.0f) maxMs = 35.0f;
+        for (int i = 0; i < nFrames; ++i)
+            if (g_fpFrames[i] > maxMs) maxMs = g_fpFrames[i];
+        if (maxMs > 200.0f) maxMs = 200.0f;
+
+        // Guide lines: 16.7ms (60 FPS) & hitch threshold
+        const float y60 = gy + gh - (16.7f / maxMs) * (gh - 4.0f);
+        if (y60 > gy + 2.0f && y60 < gy + gh - 2.0f) AddRect(gx, y60, cw, 1.0f, 0x608FD18F);
+        const float yHitch = gy + gh - (hitchMs / maxMs) * (gh - 4.0f);
+        if (yHitch > gy + 2.0f && yHitch < gy + gh - 2.0f) AddRect(gx, yHitch, cw, 1.0f, 0x80E58A8A);
+
+        const float bw = cw / static_cast<float>(ws::kFrameHistory);
+        for (int i = 0; i < nFrames; ++i) {
+            float v = g_fpFrames[i];
+            if (v > maxMs) v = maxMs;
+            const float bh = (v / maxMs) * (gh - 4.0f);
+            if (bh > 0.5f) {
+                const DWORD col = v >= hitchMs ? g_colBad : (v >= 16.7f ? g_colWarn : g_colGood);
+                AddRect(gx + i * bw, gy + gh - bh, bw > 1.2f ? bw - 0.5f : 1.0f, bh, col);
+            }
+        }
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Escala max: %.0fms  |  Verde <16.7ms  Amarelo <%.0fms  Vermelho >=%.0fms", maxMs, hitchMs, hitchMs);
+        AddText(gx + 6.0f, gy + 4.0f, cw - 12.0f, g_colMuted, buf, 11.5f);
+
+        // Engine stats card
+        const float ey = gy + gh + 14.0f;
+        AddRect(cx, ey, cw, 54.0f, g_colHeader);
+        const LONG q = ws::g_lastMsgWaiting;
+        const DWORD qCol = q > 10 ? g_colBad : (q == 0 ? g_colGood : g_colAccent);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Fila Papyrus (msgWaiting): %ld", q);
+        AddText(cx + 12.0f, ey + 7.0f, cw * 0.45f, qCol, buf, 14.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Rollover: %lld (%.1f/s)   |   AdaptiveBudget: %lld (%.1f/s)",
+                    ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls, g_adaptRate);
+        AddText(cx + 12.0f, ey + 29.0f, cw - 24.0f, g_colText, buf, 13.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "NullGuard: %ld   |   Erros skip: %lld", ws::g_hostileNullPrevented, ws::g_unformatted);
+        AddText(cx + cw * 0.55f, ey + 7.0f, cw * 0.43f, g_colMuted, buf, 13.5f);
+
+        // Subsystem buckets
+        const float by = ey + 70.0f;
+        AddText(cx, by, cw, g_colAccent, "Subsistema CPU Main Thread (G = Geral %  |  H = Apenas Hitches %)", 14.0f);
+        RenderBucketBars(cx, by + 22.0f, cw, 24.0f, 13.5f);
+    } else if (g_fpTab == 1) {
+        // --- Tab 1: Papyrus Scripts ---
+        const int count = ws::CopyAllScripts(g_fpScripts, ws::kMaxAllScripts, g_fpRolling, g_fpScriptSort);
+
+        // Toolbar
+        AddRect(cx, cy, 118.0f, 26.0f, g_fpRolling ? g_colBtn : g_colSwitchOn);
+        AddText(cx + 10.0f, cy + 4.0f, 100.0f, 0xFFFFFFFF, g_fpRolling ? "Janela: 10s" : "Janela: Sessao", 13.0f);
+
+        const char* sorts[5] = {"Total%", "Avg", "Max", "Calls/s", "Slices"};
+        for (int s = 0; s < 5; ++s) {
+            const float bx = cx + 130.0f + s * 78.0f;
+            AddRect(bx, cy, 72.0f, 26.0f, g_fpScriptSort == s ? g_colSwitchOn : g_colBtn);
+            AddText(bx + 10.0f, cy + 4.0f, 56.0f, 0xFFFFFFFF, sorts[s], 12.5f);
+        }
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d scripts (scroll roda rato)", count);
+        AddText(cx + cw - 210.0f, cy + 5.0f, 206.0f, g_colMuted, buf, 12.5f);
+
+        // Column headers
+        const float hy = cy + 34.0f;
+        AddRect(cx, hy, cw, 22.0f, g_colHeader);
+        const float cName = cx + 8.0f;
+        const float cTotPct = cx + cw - 418.0f;
+        const float cTotMs = cx + cw - 348.0f;
+        const float cAvg = cx + cw - 270.0f;
+        const float cMax = cx + cw - 196.0f;
+        const float cRate = cx + cw - 122.0f;
+        const float cSlices = cx + cw - 62.0f;
+        AddText(cName, hy + 3.0f, cw - 436.0f, g_colAccent, "Script", 12.5f);
+        AddText(cTotPct, hy + 3.0f, 64.0f, g_colAccent, g_fpRolling ? "10s %" : "Total %", 12.5f);
+        AddText(cTotMs, hy + 3.0f, 72.0f, g_colAccent, g_fpRolling ? "10s ms" : "Total ms", 12.5f);
+        AddText(cAvg, hy + 3.0f, 68.0f, g_colAccent, "Avg ms", 12.5f);
+        AddText(cMax, hy + 3.0f, 68.0f, g_colAccent, "Max ms", 12.5f);
+        AddText(cRate, hy + 3.0f, 56.0f, g_colAccent, "Calls/s", 12.5f);
+        AddText(cSlices, hy + 3.0f, 56.0f, g_colAccent, "Slices", 12.5f);
+
+        const float listY = hy + 24.0f;
+        const float rowH = 19.0f;
+        const int maxRows = static_cast<int>((ch - (listY - cy)) / rowH);
+        int& scr = g_fpScroll[1];
+        const int maxScr = count > maxRows ? (count - maxRows) : 0;
+        if (scr > maxScr) scr = maxScr;
+        if (scr < 0) scr = 0;
+
+        for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
+            const ws::TopScriptInfo& ts = g_fpScripts[scr + r];
+            const float ry = listY + r * rowH;
+            if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
+            const float pct = g_fpRolling ? ts.rollPct : ts.sharePct;
+            const float ms = g_fpRolling ? ts.rollMs : ts.totalMs;
+            const LONG64 sl = g_fpRolling ? ts.rollSlices : ts.slices;
+            const bool hot = (ts.maxUs >= 15000.0f) || (pct >= 15.0f);
+            const DWORD rc = hot ? g_colBad : g_colText;
+            AddText(cName, ry + 2.0f, cw - 436.0f, rc, ts.name, 12.5f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", pct);
+            AddText(cTotPct, ry + 2.0f, 64.0f, rc, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%7.1f", ms);
+            AddText(cTotMs, ry + 2.0f, 72.0f, g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%6.2f", ts.avgMs);
+            AddText(cAvg, ry + 2.0f, 68.0f, g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%6.2f", ts.maxUs / 1000.0f);
+            AddText(cMax, ry + 2.0f, 68.0f, ts.maxUs >= 15000.0f ? g_colBad : g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f", ts.slicesPerSec);
+            AddText(cRate, ry + 2.0f, 56.0f, g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%lld", sl);
+            AddText(cSlices, ry + 2.0f, 56.0f, g_colMuted, buf, 12.0f);
+        }
+    } else if (g_fpTab == 2) {
+        // --- Tab 2: DLLs & FPS ---
+        const int count = ws::CopyAllDlls(g_fpDlls, ws::kMaxAllDlls, g_fpDllHitch, g_fpDllBlame);
+
+        // Toolbar
+        AddRect(cx, cy, 114.0f, 26.0f, g_fpDllHitch ? g_colSwitchOff : g_colSwitchOn);
+        AddText(cx + 10.0f, cy + 4.0f, 96.0f, 0xFFFFFFFF, g_fpDllHitch ? "Modo: Hitch" : "Modo: Geral", 13.0f);
+
+        AddRect(cx + 122.0f, cy, 114.0f, 26.0f, g_fpDllBlame ? g_colSwitchOn : g_colBtn);
+        AddText(cx + 132.0f, cy + 4.0f, 96.0f, 0xFFFFFFFF, g_fpDllBlame ? "Stack: Blame" : "Stack: Self", 13.0f);
+
+        AddText(cx + 248.0f, cy + 5.0f, 70.0f, g_colText, "Hitch ms:", 12.5f);
+        AddRect(cx + 314.0f, cy, 24.0f, 26.0f, g_colBtn);
+        AddText(cx + 322.0f, cy + 3.0f, 16.0f, 0xFFFFFFFF, "-", 15.0f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.0fms", ws::g_hitchThresholdMs);
+        AddText(cx + 344.0f, cy + 5.0f, 44.0f, g_colAccent, buf, 13.0f);
+        AddRect(cx + 388.0f, cy, 24.0f, 26.0f, g_colBtn);
+        AddText(cx + 395.0f, cy + 3.0f, 16.0f, 0xFFFFFFFF, "+", 15.0f);
+
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d modulos", count);
+        AddText(cx + cw - 120.0f, cy + 5.0f, 116.0f, g_colMuted, buf, 12.5f);
+
+        // Compact bucket strip
+        RenderBucketBars(cx, cy + 34.0f, cw, 19.0f, 12.0f);
+
+        const float hy = cy + 136.0f;
+        AddRect(cx, hy, cw, 22.0f, g_colHeader);
+        const float cName = cx + 8.0f;
+        const float cBuck = cx + cw - 392.0f;
+        const float cAll = cx + cw - 266.0f;
+        const float cHitch = cx + cw - 196.0f;
+        const float cBlame = cx + cw - 126.0f;
+        const float cHits = cx + cw - 58.0f;
+        AddText(cName, hy + 3.0f, cw - 410.0f, g_colAccent, "Modulo / DLL", 12.5f);
+        AddText(cBuck, hy + 3.0f, 120.0f, g_colAccent, "Subsistema", 12.5f);
+        AddText(cAll, hy + 3.0f, 64.0f, g_colAccent, "Geral %", 12.5f);
+        AddText(cHitch, hy + 3.0f, 64.0f, g_colAccent, "Hitch %", 12.5f);
+        AddText(cBlame, hy + 3.0f, 64.0f, g_colAccent, "Blame %", 12.5f);
+        AddText(cHits, hy + 3.0f, 54.0f, g_colAccent, "Hits", 12.5f);
+
+        const float listY = hy + 24.0f;
+        const float rowH = 19.0f;
+        const int maxRows = static_cast<int>((ch - (listY - cy)) / rowH);
+        int& scr = g_fpScroll[2];
+        const int maxScr = count > maxRows ? (count - maxRows) : 0;
+        if (scr > maxScr) scr = maxScr;
+        if (scr < 0) scr = 0;
+
+        for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
+            const ws::TopDllInfo& td = g_fpDlls[scr + r];
+            const float ry = listY + r * rowH;
+            if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
+            const bool hot = g_fpDllHitch ? (td.hitchPct >= 15.0f) : (td.sharePct >= 20.0f);
+            AddText(cName, ry + 2.0f, cw - 410.0f, hot ? g_colBad : g_colText, td.name, 12.5f);
+            AddText(cBuck, ry + 2.0f, 120.0f, BucketColor(td.bucket), BucketLabel(td.bucket), 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.sharePct);
+            AddText(cAll, ry + 2.0f, 64.0f, g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.hitchPct);
+            AddText(cHitch, ry + 2.0f, 64.0f, td.hitchPct >= 15.0f ? g_colBad : g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.blamePct);
+            AddText(cBlame, ry + 2.0f, 64.0f, g_colMuted, buf, 12.0f);
+            _snprintf_s(buf, sizeof buf, _TRUNCATE, "%lld", g_fpDllHitch ? td.hitchHits : (g_fpDllBlame ? td.blameHits : td.hits));
+            AddText(cHits, ry + 2.0f, 54.0f, g_colMuted, buf, 12.0f);
+        }
+    } else {
+        // --- Tab 3: Log Tempo Real ---
+        const int count = ws::CopyLogEvents(g_fpLogs, ws::kMaxLogEvents);
+
+        AddRect(cx, cy, 108.0f, 26.0f, ws::g_logPaused ? g_colSwitchOff : g_colSwitchOn);
+        AddText(cx + 16.0f, cy + 4.0f, 84.0f, 0xFFFFFFFF, ws::g_logPaused ? "Retomar" : "Pausar", 13.0f);
+
+        AddRect(cx + 116.0f, cy, 92.0f, 26.0f, g_colBtn);
+        AddText(cx + 136.0f, cy + 4.0f, 64.0f, 0xFFFFFFFF, "Limpar", 13.0f);
+
+        AddRect(cx + 216.0f, cy, 122.0f, 26.0f, g_colBtn);
+        AddText(cx + 230.0f, cy + 4.0f, 100.0f, 0xFFFFFFFF, g_csvFlash ? "CSV Criado" : "Exportar CSV", 13.0f);
+
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d eventos (mais recentes no topo)", count);
+        AddText(cx + cw - 250.0f, cy + 5.0f, 246.0f, g_colMuted, buf, 12.5f);
+
+        const float listY = cy + 34.0f;
+        const float rowH = 19.0f;
+        const int maxRows = static_cast<int>((ch - 34.0f) / rowH);
+        int& scr = g_fpScroll[3];
+        const int maxScr = count > maxRows ? (count - maxRows) : 0;
+        if (scr > maxScr) scr = maxScr;
+        if (scr < 0) scr = 0;
+
+        if (count == 0) {
+            AddText(cx + 8.0f, listY + 6.0f, cw - 16.0f, g_colMuted, "Sem eventos registados ainda (hitches, picos de script, fila alta).", 13.0f);
+        } else {
+            for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
+                const ws::LogEvent& ev = g_fpLogs[scr + r];
+                const float ry = listY + r * rowH;
+                if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
+                const char* tag = "INFO";
+                DWORD col = g_colMuted;
+                switch (ev.kind) {
+                    case ws::lkHitch:  tag = "HITCH";  col = g_colBad; break;
+                    case ws::lkScript: tag = "SCRIPT"; col = g_colWarn; break;
+                    case ws::lkQueue:  tag = "FILA";   col = g_colAccent; break;
+                    case ws::lkError:  tag = "ERRO";   col = g_colBad; break;
+                    default: break;
+                }
+                const unsigned sec = ev.tickMs / 1000U;
+                _snprintf_s(buf, sizeof buf, _TRUNCATE, "%02u:%02u.%u", (sec / 60U) % 100U, sec % 60U, (ev.tickMs / 100U) % 10U);
+                AddText(cx + 6.0f, ry + 2.0f, 68.0f, g_colMuted, buf, 12.0f);
+                AddText(cx + 76.0f, ry + 2.0f, 60.0f, col, tag, 12.0f);
+                _snprintf_s(buf, sizeof buf, _TRUNCATE, "%6.1fms", ev.ms);
+                AddText(cx + 138.0f, ry + 2.0f, 66.0f, col, buf, 12.0f);
+                AddText(cx + 210.0f, ry + 2.0f, cw - 216.0f, g_colText, ev.msg, 12.5f);
+            }
+        }
+    }
+
+    // Footer hint
+    AddText(cx, y + h - 24.0f, cw, g_colMuted, "Roda do rato: scroll  |  Esc: Voltar ao menu  |  F5: Guardar INI", 12.0f);
 }
 
 void RenderHudOverlay(int screenW, int screenH, bool editing) {
@@ -378,7 +742,6 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     }
 
     float sy = gy + gh + 7.0f * s;
-    // Open Papyrus Profiler adaptation: Top 5 heaviest scripts
     if (ws::g_hudShowTopScripts && ws::g_profilerInstalled) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
                 !ws::g_profilerOn ? "Profiler desligado"
@@ -407,7 +770,6 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
         sy += 4.0f * s;
     }
 
-    // Main-thread DLL CPU Sampling Profiler: Top 4 DLLs
     if (ws::g_hudShowTopDlls && ws::g_dllProfilerInstalled) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
                 ws::g_dllProfilerOn ? "Top DLLs (CPU Main):" : "DLL Profiler desligado", 12.0f * s);
@@ -488,9 +850,12 @@ void PollMenuKeyboard() {
     for (int key : keys) {
         const bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
         if (down && !g_polledKeys[key]) {
-            if (key == VK_ESCAPE) InterlockedExchange(&g_open, 0);
-            else if (key == 'E') ws::g_adaptiveBudget = !ws::g_adaptiveBudget;
-            else if (key == VK_LEFT || key == VK_RIGHT) {
+            if (key == VK_ESCAPE) {
+                if (ws::g_fullProfilerOpen) ws::g_fullProfilerOpen = false;
+                else InterlockedExchange(&g_open, 0);
+            } else if (key == 'E') {
+                ws::g_adaptiveBudget = !ws::g_adaptiveBudget;
+            } else if (key == VK_LEFT || key == VK_RIGHT) {
                 float v = ws::g_maxExtraBudgetMs + (key == VK_LEFT ? -0.25f : 0.25f);
                 if (v < 0.25f) v = 0.25f;
                 if (v > 5.0f) v = 5.0f;
@@ -515,7 +880,7 @@ extern "C" __declspec(dllexport) bool KHAOS_Query(KHAOS_PluginInfo* info) {
     info->category = "Performance";
     info->dllName = "ScriptLatencyFixLE.dll";
     info->originalHotkey = "None";
-    info->description = "Persistent Papyrus HUD overlay, Open Papyrus Profiler, and live fixes";
+    info->description = "Persistent Papyrus HUD overlay, Open Papyrus Profiler, and Real-Time Log Analyzer";
     return true;
 }
 
@@ -524,6 +889,7 @@ extern "C" __declspec(dllexport) void KHAOS_SetHosted(bool hosted) {
     InterlockedExchange(&g_hosted, hosted ? 1 : 0);
     if (!hosted) {
         InterlockedExchange(&g_open, 0);
+        ws::g_fullProfilerOpen = false;
         g_mouseCaptured = false;
         g_dragging = false;
         g_draggingHud = false;
@@ -565,9 +931,11 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     g_width = width;
     g_height = height;
     g_vertices.clear();
-    g_vertices.reserve(4096);
+    g_vertices.reserve(ws::g_fullProfilerOpen ? 16384 : 4096);
 
-    if (isOpen && width >= 600 && height >= 460) {
+    if (isOpen && ws::g_fullProfilerOpen) {
+        RenderFullProfiler(width, height);
+    } else if (isOpen && width >= 600 && height >= 460) {
         if (!g_positioned) { g_panelX = (width - g_panelW) / 2; g_panelY = (height - g_panelH) / 2; g_positioned = true; }
         if (g_panelW > width) g_panelW = width;
         if (g_panelH > height) g_panelH = height;
@@ -688,24 +1056,30 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
                     ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls, ws::g_hostileNullPrevented, ws::g_unformatted);
         AddText(static_cast<float>(x + 22), static_cast<float>(y + 650), static_cast<float>(pw - 44), g_colMuted, buf, 14.0f);
 
-        // Bottom buttons: Reset, Export CSV, Guardar
-        AddRect(static_cast<float>(x + 20), static_cast<float>(y + ph - 44), 126.0f, 28.0f, g_colBtn);
-        AddText(static_cast<float>(x + 30), static_cast<float>(y + ph - 40), 110.0f, g_colText, "Resetar Stats", 14.5f);
+        // Bottom buttons: Reset, Export CSV, Abrir Profiler, Guardar
+        AddRect(static_cast<float>(x + 18), static_cast<float>(y + ph - 44), 118.0f, 28.0f, g_colBtn);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + ph - 40), 104.0f, g_colText, "Resetar Stats", 14.0f);
 
-        AddRect(static_cast<float>(x + 158), static_cast<float>(y + ph - 44), 126.0f, 28.0f, g_colBtn);
-        AddText(static_cast<float>(x + 170), static_cast<float>(y + ph - 40), 110.0f, g_colText,
-                g_csvFlash ? "CSV Criado" : "Exportar CSV", 14.5f);
+        AddRect(static_cast<float>(x + 144), static_cast<float>(y + ph - 44), 118.0f, 28.0f, g_colBtn);
+        AddText(static_cast<float>(x + 156), static_cast<float>(y + ph - 40), 102.0f, g_colText,
+                g_csvFlash ? "CSV Criado" : "Exportar CSV", 14.0f);
 
-        AddText(static_cast<float>(x + 300), static_cast<float>(y + ph - 39), 200.0f, g_colMuted,
-                "F5: Guardar  Esc: Fechar", 13.0f);
+        AddRect(static_cast<float>(x + 270), static_cast<float>(y + ph - 44), 134.0f, 28.0f, g_colHeader);
+        AddRect(static_cast<float>(x + 270), static_cast<float>(y + ph - 44), 134.0f, 2.0f, g_colAccent);
+        AddText(static_cast<float>(x + 284), static_cast<float>(y + ph - 40), 114.0f, g_colAccent, "Abrir Profiler", 14.0f);
 
-        AddRect(static_cast<float>(x + pw - 130), static_cast<float>(y + ph - 44), 110.0f, 28.0f, g_colSwitchOn);
-        AddText(static_cast<float>(x + pw - 110), static_cast<float>(y + ph - 40), 90.0f, 0xFFFFFFFF,
-                g_savedFlash ? "Guardado" : "Guardar", 15.0f);
+        AddText(static_cast<float>(x + 416), static_cast<float>(y + ph - 39), 102.0f, g_colMuted,
+                "F5 / Esc", 13.0f);
+
+        AddRect(static_cast<float>(x + pw - 122), static_cast<float>(y + ph - 44), 104.0f, 28.0f, g_colSwitchOn);
+        AddText(static_cast<float>(x + pw - 103), static_cast<float>(y + ph - 40), 84.0f, 0xFFFFFFFF,
+                g_savedFlash ? "Guardado" : "Guardar", 14.5f);
     }
 
-    if (ws::g_hudEnabled) {
+    if (ws::g_hudEnabled && !ws::g_fullProfilerOpen) {
         RenderHudOverlay(width, height, isOpen);
+        InterlockedExchange(&g_hudDrawnInKhaos, 1);
+    } else if (ws::g_fullProfilerOpen) {
         InterlockedExchange(&g_hudDrawnInKhaos, 1);
     }
     FlushVertices(d, width, height);
@@ -718,6 +1092,13 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
     if (menuOpen && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)) {
         if (wp == VK_ESCAPE || wp == 'E' || wp == VK_LEFT || wp == VK_RIGHT || wp == VK_F5) return true;
         return false;
+    }
+    if (msg == WM_MOUSEWHEEL && menuOpen && ws::g_fullProfilerOpen) {
+        const short delta = static_cast<short>((wp >> 16) & 0xFFFF);
+        const int step = delta > 0 ? -3 : 3;
+        g_fpScroll[g_fpTab] += step;
+        if (g_fpScroll[g_fpTab] < 0) g_fpScroll[g_fpTab] = 0;
+        return true;
     }
     if (msg == WM_LBUTTONUP) {
         const bool had = g_mouseCaptured || g_dragging || g_draggingHud;
@@ -763,6 +1144,57 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
 
     if (!menuOpen) return false;
 
+    // Handle clicks inside the Full Real-Time Log & Analyzer window
+    if (ws::g_fullProfilerOpen) {
+        int fx, fy, fw, fh;
+        GetFullRect(g_width, g_height, fx, fy, fw, fh);
+        const int pad = 16;
+        if (mx < fx || mx > fx + fw || my < fy || my > fy + fh) return true;
+        // Close [X]
+        if (my >= fy + 6 && my <= fy + 34 && mx >= fx + fw - 40 && mx <= fx + fw - 8) {
+            ws::g_fullProfilerOpen = false;
+            return true;
+        }
+        // Tabs
+        const int tabY = fy + 40, tabH = 30, tabGap = 6;
+        const int tabW = (fw - pad * 2 - tabGap * 3) / 4;
+        if (my >= tabY && my <= tabY + tabH) {
+            for (int t = 0; t < 4; ++t) {
+                const int tx = fx + pad + t * (tabW + tabGap);
+                if (mx >= tx && mx <= tx + tabW) {
+                    g_fpTab = t;
+                    return true;
+                }
+            }
+        }
+        const int cx = fx + pad;
+        const int cy = tabY + tabH + 12;
+        if (g_fpTab == 1 && my >= cy && my <= cy + 28) {
+            if (mx >= cx && mx <= cx + 118) g_fpRolling = !g_fpRolling;
+            else {
+                for (int s = 0; s < 5; ++s) {
+                    const int bx = cx + 130 + s * 78;
+                    if (mx >= bx && mx <= bx + 72) { g_fpScriptSort = s; g_fpScroll[1] = 0; break; }
+                }
+            }
+        } else if (g_fpTab == 2 && my >= cy && my <= cy + 28) {
+            if (mx >= cx && mx <= cx + 114) { g_fpDllHitch = !g_fpDllHitch; g_fpScroll[2] = 0; }
+            else if (mx >= cx + 122 && mx <= cx + 236) { g_fpDllBlame = !g_fpDllBlame; g_fpScroll[2] = 0; }
+            else if (mx >= cx + 314 && mx <= cx + 338) {
+                float v = ws::g_hitchThresholdMs - 5.0f;
+                ws::g_hitchThresholdMs = v < 10.0f ? 10.0f : v;
+            } else if (mx >= cx + 388 && mx <= cx + 412) {
+                float v = ws::g_hitchThresholdMs + 5.0f;
+                ws::g_hitchThresholdMs = v > 100.0f ? 100.0f : v;
+            }
+        } else if (g_fpTab == 3 && my >= cy && my <= cy + 28) {
+            if (mx >= cx && mx <= cx + 108) ws::g_logPaused = !ws::g_logPaused;
+            else if (mx >= cx + 116 && mx <= cx + 208) { ws::ClearLogEvents(); g_fpScroll[3] = 0; }
+            else if (mx >= cx + 216 && mx <= cx + 338) g_csvFlash = ws::ExportProfilerCsv();
+        }
+        return true;
+    }
+
     // Allow dragging the HUD overlay directly while KHA-OS menu is open
     if (ws::g_hudEnabled) {
         int hx, hy, hw, hh;
@@ -786,7 +1218,7 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         return true;
     }
 
-    // Module rows (9 rows)
+    // Module rows (11 rows)
     if (mx >= x + 18 && mx <= x + pw - 18) {
         for (int i = 0; i < 11; ++i) {
             const int rowY = y + 52 + i * 32;
@@ -877,11 +1309,12 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         return true;
     }
 
-    // Bottom buttons
+    // Bottom buttons: Reset, Export CSV, Abrir Profiler, Guardar
     if (my >= y + ph - 46 && my <= y + ph - 12) {
-        if (mx >= x + 20 && mx <= x + 146) ResetStats();
-        else if (mx >= x + 158 && mx <= x + 284) { g_csvFlash = ws::ExportProfilerCsv(); }
-        else if (mx >= x + pw - 135 && mx <= x + pw - 15) { ws::SaveIniSettings(); g_savedFlash = true; }
+        if (mx >= x + 18 && mx <= x + 136) ResetStats();
+        else if (mx >= x + 144 && mx <= x + 262) { g_csvFlash = ws::ExportProfilerCsv(); }
+        else if (mx >= x + 270 && mx <= x + 404) { ws::g_fullProfilerOpen = true; }
+        else if (mx >= x + pw - 122 && mx <= x + pw - 18) { ws::SaveIniSettings(); g_savedFlash = true; }
         return true;
     }
     return true;

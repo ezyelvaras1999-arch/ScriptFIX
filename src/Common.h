@@ -144,8 +144,39 @@ inline bool g_hostileNullFixInstalled = false;
 inline volatile bool g_hostileNullFixOn = false;
 inline volatile LONG g_hostileNullPrevented = 0;
 
+// --- Real-Time Log Ring & Frame Stats (DllProfiler.cpp) -----------------------------------------------------------
+constexpr int kFrameHistory = 240;
+constexpr int kMaxLogEvents = 96;
+
+enum LogKind : uint8_t { lkHitch = 0, lkScript = 1, lkQueue = 2, lkError = 3, lkInfo = 4 };
+
+struct LogEvent {
+    DWORD tickMs;
+    uint8_t kind;
+    float ms;
+    char msg[112];
+};
+
+struct FrameStats {
+    float curMs;
+    float avgMs;
+    float p95Ms;
+    float p99Ms;
+    float worstMs;
+    float fps;
+    uint32_t hitchCount;
+};
+
+void PushLogEvent(uint8_t kind, float ms, const char* fmt, ...);
+int CopyLogEvents(LogEvent* out, int maxOut);  // newest first
+void ClearLogEvents();
+void RecordFrameTimeMs(float dtMs);
+int CopyFrameHistory(float* out, int maxOut);   // oldest -> newest
+FrameStats GetFrameStats();
+
 // --- Open Papyrus Profiler adaptation (Profiler.cpp) --------------------------------------------------------------
 constexpr int kMaxTopScripts = 15;
+constexpr int kMaxAllScripts = 256;
 struct TopScriptInfo {
     char name[64];
     LONG64 slices;
@@ -153,11 +184,16 @@ struct TopScriptInfo {
     float sharePct;
     float slicesPerSec;
     float maxUs;
+    float avgMs;
+    LONG64 rollSlices;
+    float rollMs;
+    float rollPct;
 };
 
 void InstallProfiler();
 void ResetProfiler();
 void RefreshProfilerSnapshot();
+int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol);  // sortCol: 0=Total%, 1=Avg, 2=Max, 3=Calls/s, 4=Slices
 bool ExportProfilerCsv();
 
 inline bool g_profilerInstalled = false;
@@ -168,31 +204,52 @@ inline volatile bool g_profilerSortByMax = false;
 inline TopScriptInfo g_topScripts[kMaxTopScripts] = {};
 inline volatile int g_topScriptCount = 0;
 
-// --- Main-thread DLL CPU sampling profiler (DllProfiler.cpp) ------------------------------------------------------
+// --- Main-thread DLL CPU & Hitch profiler (DllProfiler.cpp) -------------------------------------------------------
 constexpr int kMaxTopDlls = 12;
+constexpr int kMaxAllDlls = 128;
+constexpr int kDllBuckets = 5;  // 0=TESV, 1=SKSE/Mod, 2=Render/D3D9, 3=DriverGPU, 4=Wait/Kernel
+
 struct TopDllInfo {
     char name[48];
+    uint8_t bucket;
     LONG64 hits;
     float sharePct;
+    LONG64 blameHits;
+    float blamePct;
+    LONG64 hitchHits;
+    float hitchPct;
+};
+
+struct BucketStat {
+    const char* name;
+    LONG64 hits;
+    float sharePct;
+    LONG64 hitchHits;
+    float hitchPct;
 };
 
 void InstallDllProfiler();
 void NotifyDllProfilerMainThread();
 void ResetDllProfiler();
 void RefreshDllProfilerSnapshot();
+int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame);
+void GetDllBuckets(BucketStat out[kDllBuckets]);
 
 inline bool g_dllProfilerInstalled = false;
 inline volatile bool g_dllProfilerOn = true;
 inline volatile bool g_hudShowTopDlls = true;
 inline volatile int g_hudTopDllsCount = 4;
+inline volatile float g_hitchThresholdMs = 25.0f;
 inline TopDllInfo g_topDlls[kMaxTopDlls] = {};
 inline volatile int g_topDllCount = 0;
 
-// --- Independent HUD Monitor Settings -----------------------------------------------------------------------------
+// --- Independent HUD Monitor & Full Profiler Settings -------------------------------------------------------------
 inline volatile bool g_hudEnabled = false;
 inline volatile int g_hudX = -1;
 inline volatile int g_hudY = 16;
 inline volatile float g_hudScale = 1.0f;
+inline volatile bool g_fullProfilerOpen = false;
+inline volatile bool g_logPaused = false;
 
 // --- FastMode (FastMode.cpp, Tests.cpp) ---------------------------------------------------------------------------
 enum Kind : uint8_t { kOther, kRead, kNeutral, kWrite, kPureKind };

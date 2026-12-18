@@ -1,6 +1,6 @@
 // Open Papyrus Profiler adaptation for Skyrim LE 1.9.32.0 (32-bit x86).
-// Hooks CodeTasklet::Process (TESV.exe+0x00865280) to measure slice wall-time per Papyrus script,
-// expose live Top-N rankings to the persistent HUD / KHA-OS menu, and export CSV reports.
+// Hooks CodeTasklet::Process (TESV.exe+0x00865280) to measure slice wall-time per Papyrus script
+// (both session totals and 10-second rolling window), log spikes, and export full CSV reports.
 #include "Common.h"
 #include <shlobj.h>
 #include <algorithm>
@@ -10,7 +10,8 @@
 namespace ws {
 namespace {
 constexpr uint32_t kRvaTaskletProcess = 0x00865280;  // 55 8B EC 83 E4 F8 (6 bytes)
-constexpr int kMaxScripts = 256;
+constexpr int kMaxScripts = kMaxAllScripts;
+constexpr int kRollBuckets = 10;  // 10 x 1-second buckets
 
 struct ScriptEntry {
     char name[64];
@@ -18,6 +19,9 @@ struct ScriptEntry {
     volatile LONG64 slices;
     volatile LONG64 ticks;
     volatile LONG64 maxTicks;
+    LONGLONG rollTicks[kRollBuckets];
+    LONG64 rollSlices[kRollBuckets];
+    DWORD rollSec[kRollBuckets];
 };
 
 ScriptEntry g_entries[kMaxScripts] = {};
@@ -28,6 +32,7 @@ LARGE_INTEGER g_profFreq = {};
 double g_profStartSec = 0.0;
 double g_lastSnapSec = 0.0;
 double g_msPerTickProf = 0.0;
+DWORD g_lastSpikeLogMs = 0;
 
 uint32_t HashStr(const char* s) {
     uint32_t h = 2166136261u;
@@ -73,6 +78,9 @@ bool ReadScriptName(uintptr_t tasklet, char* out, size_t outCap) {
 void RecordSample(const char* name, LONGLONG deltaTicks) {
     const uint32_t h = HashStr(name);
     const uint32_t mask = kMaxScripts - 1;
+    const DWORD curSec = GetTickCount() / 1000u;
+    const int bIdx = static_cast<int>(curSec % kRollBuckets);
+
     AcquireSRWLockExclusive(&g_profLock);
     int slot = -1;
     for (uint32_t i = 0; i < kMaxScripts; ++i) {
@@ -84,6 +92,9 @@ void RecordSample(const char* name, LONGLONG deltaTicks) {
             e.slices = 0;
             e.ticks = 0;
             e.maxTicks = 0;
+            memset(e.rollTicks, 0, sizeof e.rollTicks);
+            memset(e.rollSlices, 0, sizeof e.rollSlices);
+            memset(e.rollSec, 0, sizeof e.rollSec);
             break;
         }
         if (e.hash == h && _stricmp(e.name, name) == 0) {
@@ -96,8 +107,25 @@ void RecordSample(const char* name, LONGLONG deltaTicks) {
         e.slices += 1;
         e.ticks += deltaTicks;
         if (deltaTicks > e.maxTicks) e.maxTicks = deltaTicks;
+        if (e.rollSec[bIdx] != curSec) {
+            e.rollSec[bIdx] = curSec;
+            e.rollTicks[bIdx] = deltaTicks;
+            e.rollSlices[bIdx] = 1;
+        } else {
+            e.rollTicks[bIdx] += deltaTicks;
+            e.rollSlices[bIdx] += 1;
+        }
     }
     ReleaseSRWLockExclusive(&g_profLock);
+
+    const float ms = static_cast<float>(static_cast<double>(deltaTicks) * g_msPerTickProf);
+    if (ms >= 12.0f) {
+        const DWORD nowMs = GetTickCount();
+        if (nowMs - g_lastSpikeLogMs >= 150u || ms >= 30.0f) {
+            g_lastSpikeLogMs = nowMs;
+            PushLogEvent(lkScript, ms, "%s (%.1f ms)", name, ms);
+        }
+    }
 }
 
 void __fastcall HookedTaskletProcess(uintptr_t tasklet, uintptr_t /*edx*/) {
@@ -127,6 +155,83 @@ bool WriteRelJump(uintptr_t site, uintptr_t target, size_t n) {
     const int32_t rel = static_cast<int32_t>(target - (site + 5));
     memcpy(patch + 1, &rel, 4);
     return Write(site, patch, n);
+}
+
+int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol) {
+    if (!out || maxOut <= 0) return 0;
+    const double now = NowSec();
+    double elapsed = now - g_profStartSec;
+    if (elapsed < 0.25) elapsed = 0.25;
+    const DWORD curSec = GetTickCount() / 1000u;
+
+    struct Temp {
+        char name[64];
+        LONG64 slices;
+        double ms;
+        double maxUs;
+        LONG64 rSlices;
+        double rMs;
+    };
+    Temp tmp[kMaxScripts];
+    int count = 0;
+    double totalMs = 0.0;
+    double totalRollMs = 0.0;
+
+    AcquireSRWLockShared(&g_profLock);
+    for (int i = 0; i < kMaxScripts; ++i) {
+        const ScriptEntry& e = g_entries[i];
+        if (e.hash == 0 || e.slices <= 0) continue;
+        LONG64 rSlices = 0;
+        LONGLONG rTicks = 0;
+        for (int b = 0; b < kRollBuckets; ++b) {
+            if (e.rollSec[b] != 0 && (curSec - e.rollSec[b]) < kRollBuckets) {
+                rSlices += e.rollSlices[b];
+                rTicks += e.rollTicks[b];
+            }
+        }
+        if (rolling && rSlices <= 0) continue;
+        Temp& t = tmp[count++];
+        strncpy_s(t.name, sizeof t.name, e.name, _TRUNCATE);
+        t.slices = e.slices;
+        t.ms = static_cast<double>(e.ticks) * g_msPerTickProf;
+        t.maxUs = static_cast<double>(e.maxTicks) * g_msPerTickProf * 1000.0;
+        t.rSlices = rSlices;
+        t.rMs = static_cast<double>(rTicks) * g_msPerTickProf;
+        totalMs += t.ms;
+        totalRollMs += t.rMs;
+    }
+    ReleaseSRWLockShared(&g_profLock);
+
+    std::sort(tmp, tmp + count, [rolling, sortCol](const Temp& a, const Temp& b) {
+        if (sortCol == 1) {
+            const double avA = rolling ? (a.rSlices > 0 ? a.rMs / a.rSlices : 0.0) : (a.slices > 0 ? a.ms / a.slices : 0.0);
+            const double avB = rolling ? (b.rSlices > 0 ? b.rMs / b.rSlices : 0.0) : (b.slices > 0 ? b.ms / b.slices : 0.0);
+            return avA > avB;
+        }
+        if (sortCol == 2) return a.maxUs > b.maxUs;
+        if (sortCol == 3 || sortCol == 4) {
+            const LONG64 sA = rolling ? a.rSlices : a.slices;
+            const LONG64 sB = rolling ? b.rSlices : b.slices;
+            return sA > sB;
+        }
+        return rolling ? (a.rMs > b.rMs) : (a.ms > b.ms);
+    });
+
+    const int n = count > maxOut ? maxOut : count;
+    for (int i = 0; i < n; ++i) {
+        TopScriptInfo& dst = out[i];
+        strncpy_s(dst.name, sizeof dst.name, tmp[i].name, _TRUNCATE);
+        dst.slices = tmp[i].slices;
+        dst.totalMs = static_cast<float>(tmp[i].ms);
+        dst.sharePct = totalMs > 0.001 ? static_cast<float>((tmp[i].ms / totalMs) * 100.0) : 0.0f;
+        dst.slicesPerSec = static_cast<float>(tmp[i].slices / elapsed);
+        dst.maxUs = static_cast<float>(tmp[i].maxUs);
+        dst.avgMs = tmp[i].slices > 0 ? static_cast<float>(tmp[i].ms / tmp[i].slices) : 0.0f;
+        dst.rollSlices = tmp[i].rSlices;
+        dst.rollMs = static_cast<float>(tmp[i].rMs);
+        dst.rollPct = totalRollMs > 0.001 ? static_cast<float>((tmp[i].rMs / totalRollMs) * 100.0) : 0.0f;
+    }
+    return n;
 }
 }  // namespace
 
@@ -185,42 +290,11 @@ void RefreshProfilerSnapshot() {
     const double now = NowSec();
     if (now - g_lastSnapSec < 0.50) return;
     g_lastSnapSec = now;
+    g_topScriptCount = GatherScripts(g_topScripts, kMaxTopScripts, false, g_profilerSortByMax ? 2 : 0);
+}
 
-    double elapsed = now - g_profStartSec;
-    if (elapsed < 0.25) elapsed = 0.25;
-
-    struct Temp { char name[64]; LONG64 slices; double ms; double maxUs; };
-    Temp tmp[kMaxScripts];
-    int count = 0;
-    double totalMs = 0.0;
-
-    AcquireSRWLockShared(&g_profLock);
-    for (int i = 0; i < kMaxScripts; ++i) {
-        if (g_entries[i].hash == 0 || g_entries[i].slices <= 0) continue;
-        Temp& t = tmp[count++];
-        strncpy_s(t.name, sizeof t.name, g_entries[i].name, _TRUNCATE);
-        t.slices = g_entries[i].slices;
-        t.ms = static_cast<double>(g_entries[i].ticks) * g_msPerTickProf;
-        t.maxUs = static_cast<double>(g_entries[i].maxTicks) * g_msPerTickProf * 1000.0;
-        totalMs += t.ms;
-    }
-    ReleaseSRWLockShared(&g_profLock);
-
-    if (g_profilerSortByMax)
-        std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.maxUs > b.maxUs; });
-    else
-        std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.ms > b.ms; });
-    const int n = count > kMaxTopScripts ? kMaxTopScripts : count;
-    for (int i = 0; i < n; ++i) {
-        TopScriptInfo& dst = g_topScripts[i];
-        strncpy_s(dst.name, sizeof dst.name, tmp[i].name, _TRUNCATE);
-        dst.slices = tmp[i].slices;
-        dst.totalMs = static_cast<float>(tmp[i].ms);
-        dst.sharePct = totalMs > 0.001 ? static_cast<float>((tmp[i].ms / totalMs) * 100.0) : 0.0f;
-        dst.slicesPerSec = static_cast<float>(tmp[i].slices / elapsed);
-        dst.maxUs = static_cast<float>(tmp[i].maxUs);
-    }
-    g_topScriptCount = n;
+int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol) {
+    return GatherScripts(out, maxOut, rolling, sortCol);
 }
 
 bool ExportProfilerCsv() {
@@ -236,36 +310,42 @@ bool ExportProfilerCsv() {
     FILE* fp = nullptr;
     if (_wfopen_s(&fp, path, L"w") != 0 || !fp) return false;
 
-    double elapsed = NowSec() - g_profStartSec;
-    if (elapsed < 0.25) elapsed = 0.25;
-
-    fprintf(fp, "Script,Slices,TotalMS,SharePct,SlicesPerSec,MaxSliceUs\n");
-
-    struct Temp { char name[64]; LONG64 slices; double ms; double maxUs; };
-    Temp tmp[kMaxScripts];
-    int count = 0;
+    TopScriptInfo scripts[kMaxScripts];
+    const int sc = GatherScripts(scripts, kMaxScripts, false, 0);
     double totalMs = 0.0;
+    for (int i = 0; i < sc; ++i) totalMs += scripts[i].totalMs;
 
-    AcquireSRWLockShared(&g_profLock);
-    for (int i = 0; i < kMaxScripts; ++i) {
-        if (g_entries[i].hash == 0 || g_entries[i].slices <= 0) continue;
-        Temp& t = tmp[count++];
-        strncpy_s(t.name, sizeof t.name, g_entries[i].name, _TRUNCATE);
-        t.slices = g_entries[i].slices;
-        t.ms = static_cast<double>(g_entries[i].ticks) * g_msPerTickProf;
-        t.maxUs = static_cast<double>(g_entries[i].maxTicks) * g_msPerTickProf * 1000.0;
-        totalMs += t.ms;
+    fprintf(fp, "Script,Slices,TotalMS,SharePct,AvgMS,SlicesPerSec,MaxSliceUs,Roll10sMS,Roll10sPct\n");
+    for (int i = 0; i < sc; ++i) {
+        const TopScriptInfo& s = scripts[i];
+        fprintf(fp, "%s,%lld,%.3f,%.2f,%.3f,%.2f,%.1f,%.3f,%.2f\n",
+                s.name, s.slices, s.totalMs, s.sharePct, s.avgMs, s.slicesPerSec, s.maxUs, s.rollMs, s.rollPct);
     }
-    ReleaseSRWLockShared(&g_profLock);
 
-    std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.ms > b.ms; });
-    for (int i = 0; i < count; ++i) {
-        const double share = totalMs > 0.001 ? (tmp[i].ms / totalMs) * 100.0 : 0.0;
-        fprintf(fp, "%s,%lld,%.3f,%.2f,%.2f,%.1f\n",
-                tmp[i].name, tmp[i].slices, tmp[i].ms, share, tmp[i].slices / elapsed, tmp[i].maxUs);
+    fprintf(fp, "\nModule,Bucket,Hits,SelfPct,BlameHits,BlamePct,HitchHits,HitchPct\n");
+    TopDllInfo dlls[kMaxAllDlls];
+    const int dc = CopyAllDlls(dlls, kMaxAllDlls, false, true);
+    static const char* kBucketNames[kDllBuckets] = {"TESV", "SKSE/Mod", "Render/D3D9", "DriverGPU", "Wait/Kernel"};
+    for (int i = 0; i < dc; ++i) {
+        const TopDllInfo& d = dlls[i];
+        const char* bname = d.bucket < kDllBuckets ? kBucketNames[d.bucket] : "Other";
+        fprintf(fp, "%s,%s,%lld,%.2f,%lld,%.2f,%lld,%.2f\n",
+                d.name, bname, d.hits, d.sharePct, d.blameHits, d.blamePct, d.hitchHits, d.hitchPct);
     }
+
+    fprintf(fp, "\nEventTickMs,Kind,MS,Message\n");
+    LogEvent evs[kMaxLogEvents];
+    const int ec = CopyLogEvents(evs, kMaxLogEvents);
+    static const char* kKinds[5] = {"HITCH", "SCRIPT", "QUEUE", "ERROR", "INFO"};
+    for (int i = 0; i < ec; ++i) {
+        const char* kn = evs[i].kind < 5 ? kKinds[evs[i].kind] : "INFO";
+        fprintf(fp, "%lu,%s,%.2f,\"%s\"\n",
+                static_cast<unsigned long>(evs[i].tickMs), kn, evs[i].ms, evs[i].msg);
+    }
+
     fclose(fp);
-    Line("Profiler CSV exported: %d scripts (%.2f ms total)", count, totalMs);
+    Line("Profiler CSV exported: %d scripts, %d dlls, %d events (%.2f ms total)", sc, dc, ec, totalMs);
+    PushLogEvent(lkInfo, 0.0f, "CSV exportado (%d scripts, %d DLLs)", sc, dc);
     return true;
 }
 
