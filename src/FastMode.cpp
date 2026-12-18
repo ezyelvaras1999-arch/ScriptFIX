@@ -131,7 +131,7 @@ int __fastcall NativeCall(uintptr_t fn, uintptr_t /*edx*/, uintptr_t* stack, voi
     const uintptr_t procLists = (guard & kProc) && HasAddr(aProcLists) ? Read<uintptr_t>(Addr(aProcLists)) : 0;
     const uintptr_t extraLock =
         (guard & kExtra) && self && g_off.extraLock
-            ? self + (Read<uint8_t>(self + 0x0C) == 0x3C ? 0x24 : 0x44) + g_off.extraLock
+            ? self + (Read<uint8_t>(self + 0x12) == 0x3C ? 0x34 : 0x44) + g_off.extraLock
             : 0;
 
     if ((guard & kHigh) && HasAddr(aReadLock) && HasAddr(aHighLock)) ThisCall<void>(Addr(aReadLock), Addr(aHighLock));
@@ -229,6 +229,15 @@ bool Audited(uintptr_t fn) {
 
 bool g_loadHooks = false, g_checkHook = false;
 }  // namespace
+
+void FastModeEnterSection() {
+    InterlockedIncrement(&g_epoch);
+    g_inSection = true;
+}
+
+void FastModeLeaveSection() {
+    g_inSection = false;
+}
 
 void FastModeAtLoad() {
     if (!Ini("FastMode", 1)) {

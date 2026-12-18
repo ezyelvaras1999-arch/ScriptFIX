@@ -5,8 +5,8 @@
 namespace ws {
 namespace {
 uintptr_t Field(uintptr_t object, uint32_t at) { return object ? Read<uintptr_t>(object + at) : 0; }
-// TESForm on 32-bit x86: vtable +0x00, flags +0x04, formID +0x08, formType +0x0C (in-game TESForm::formType is 1 byte at +0x0C? Note: verify in TESV.exe 1.9.32.0; FormType=0x0C or 0x12 depending on padding).
-uint8_t FormType(uintptr_t form) { return form ? Read<uint8_t>(form + 0x0C) : 0; }
+// TESForm on 32-bit x86 LE 1.9.32.0: formType is 1 byte at +0x12 (verified in Cell.GetActorOwner 0x00900FF0).
+uint8_t FormType(uintptr_t form) { return form ? Read<uint8_t>(form + 0x12) : 0; }
 bool IsOtherType(uintptr_t form, uint8_t type) { return form && FormType(form) != type; }
 bool IsReference(uintptr_t form) { return FormType(form) == 0x3D || FormType(form) == 0x3E; }
 bool Has3D(uintptr_t ref) { return ref && ThisCall<uintptr_t>(Virtual(ref, 0x1C0), ref) != 0; }
@@ -22,21 +22,21 @@ int AvArg(uintptr_t args, uintptr_t self) {
 
 uint32_t AvFlags(int av) {
     if (!HasAddr(aAvInfo)) return 0xFFFFFFFFu;
-    return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(Addr(aAvInfo)) + 4 + av * 4) + 0x30);
+    return Read<uint32_t>(Read<uintptr_t>(Read<uintptr_t>(Addr(aAvInfo)) + 4 + av * 4) + 0x38);
 }
 
 bool AvCacheClean(uintptr_t self, int av, uint8_t test) {
     if (!g_off.process || !HasAddr(aAvIndexCur) || !HasAddr(aAvIndexMax)) return false;
-    const uintptr_t caches = Field(Read<uintptr_t>(self + g_off.process), 0x28);
+    const uintptr_t caches = Field(Read<uintptr_t>(self + g_off.process), 0x30);
     if (!caches) return true;
     const uint32_t flags = AvFlags(av);
     const auto stale = [&](int bit, At index, uintptr_t at) {
         if (!(flags >> bit & 1)) return false;
         const int32_t i = Read<int32_t>(Addr(index) + av * 4);
         const uintptr_t entries = Read<uintptr_t>(caches + at);
-        return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8 + 4) != 0;
+        return i < 0 || !entries || Read<uint8_t>(entries + static_cast<uintptr_t>(i) * 8) != 0;
     };
-    return !(test != tAvMax && stale(18, aAvIndexCur, 0x18)) && !(test != tAvCur && stale(19, aAvIndexMax, 0x24));
+    return !(test != tAvMax && stale(18, aAvIndexCur, 0x30)) && !(test != tAvCur && stale(19, aAvIndexMax, 0x3C));
 }
 
 bool HasForeignSink(uintptr_t source) {
@@ -55,7 +55,8 @@ bool HasForeignSink(uintptr_t source) {
     return foreign;
 }
 
-bool ForeignSinkAt(At getter) { return !HasAddr(getter) || HasForeignSink(Call<uintptr_t>(Addr(getter))); }
+// In LE 1.9.32.0, BSTEventSource instances are static globals (no 0-arg GetEventSource() getter).
+bool ForeignSinkAt(At source) { return !HasAddr(source) || HasForeignSink(Addr(source)); }
 bool ForeignHolderSink(uint32_t offset) { return !HasAddr(aEventHolder) || HasForeignSink(Call<uintptr_t>(Addr(aEventHolder)) + offset); }
 
 bool CellZoneSet(uintptr_t cell) {
@@ -117,7 +118,9 @@ bool TestOk(uint8_t test, uintptr_t ebp) {
     case tNotProj0: return IsOtherType(arg0(), 0x33);
     case tAvSet: {
         const int av = avArg(2);
-        return av >= 0 && HasAddr(aAvDerived) && !(AvFlags(av) >> 18 & 3) && !Read<uintptr_t>(Addr(aAvDerived) + av * 4);
+        if (av < 0 || !HasAddr(aAvInfo)) return false;
+        const uintptr_t info = Read<uintptr_t>(Read<uintptr_t>(Addr(aAvInfo)) + 4 + av * 4);
+        return info && !(Read<uint32_t>(info + 0x38) >> 18 & 3) && !Read<uintptr_t>(info + 0x40);
     }
     case tAvCur:
     case tAvMax:

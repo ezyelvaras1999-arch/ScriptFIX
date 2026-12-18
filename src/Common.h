@@ -215,6 +215,8 @@ enum Post : uint8_t { oQuest = 1, oFunctor = 2, oVanilla = 128 };
 void FastModeAtLoad();
 void FastModeAtPostPostLoad();
 void FastModeInstall();
+void FastModeEnterSection();
+void FastModeLeaveSection();
 void Stop(const char* why);
 bool TestOk(uint8_t test, uintptr_t ebp);
 uintptr_t VarObject(uintptr_t var);

@@ -11,7 +11,9 @@ namespace {
 uint32_t __fastcall RolloverUpdate(uintptr_t vm, uintptr_t /*edx*/, float ms) {
     LARGE_INTEGER t0, t1, t2;
     QueryPerformanceCounter(&t0);
+    FastModeEnterSection();
     const uint32_t result = ThisCall<uint32_t>(Addr(aVmUpdate), vm, ms);
+    FastModeLeaveSection();
     QueryPerformanceCounter(&t1);
 
     const int32_t msgWaiting = Read<int32_t>(vm + g_off.vmMsgCount);
