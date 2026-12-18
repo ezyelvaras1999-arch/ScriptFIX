@@ -140,6 +140,28 @@ inline volatile bool g_arrayCapOn = false;
 inline bool g_safeIntDivInstalled = false;
 inline volatile bool g_safeIntDivOn = false;
 
+// --- Open Papyrus Profiler adaptation (Profiler.cpp) --------------------------------------------------------------
+constexpr int kMaxTopScripts = 8;
+struct TopScriptInfo {
+    char name[64];
+    LONG64 slices;
+    float totalMs;
+    float sharePct;
+    float slicesPerSec;
+    float maxUs;
+};
+
+void InstallProfiler();
+void ResetProfiler();
+void RefreshProfilerSnapshot();
+bool ExportProfilerCsv();
+
+inline bool g_profilerInstalled = false;
+inline volatile bool g_profilerOn = false;
+inline volatile bool g_hudShowTopScripts = true;
+inline TopScriptInfo g_topScripts[kMaxTopScripts] = {};
+inline volatile int g_topScriptCount = 0;
+
 // --- Independent HUD Monitor Settings -----------------------------------------------------------------------------
 inline volatile bool g_hudEnabled = false;
 inline volatile int g_hudX = -1;
