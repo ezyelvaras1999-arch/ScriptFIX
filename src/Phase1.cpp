@@ -2,6 +2,7 @@
 //   1. GCBugFix        fixes RoundRobinCleanup stopping after 1 erase at the start cursor (arrays & detached objects).
 //   2. ArrayCreateCap  raises dynamic ARRAY_CREATE (`new T[n]`) limit from 128 to 65,536 elements.
 //   3. SafeIntDiv      prevents CTD on INT_MIN / -1 and INT_MIN % -1 (wraps to INT_MIN / returns 0).
+//   4. HostileNullFix  guards Actor.IsHostileToActor(target) against null self/target CTD.
 #include "Common.h"
 #include <cstring>
 
@@ -227,7 +228,63 @@ bool PatchGcBugFix() {
     Line("GCBugFix: array & object round-robin sweeps hooked (active=%d)", g_gcFixOn ? 1 : 0);
     return true;
 }
+// --- IsHostileToActor null-target guard (adapted from IsHostileToActor Crash Fix) ---------------------------------
+// Papyrus native thunk at TESV.exe+0x004DB010 (VA 0x008DB010):
+//   8B 44 24 10  mov eax, [esp+0x10]   ; target (Actor*)
+//   8B 4C 24 0C  mov ecx, [esp+0x0C]   ; self   (Actor*)
+//   50           push eax
+//   E8 42 93 DF FF  call 0x006D4360    ; Actor::IsHostileToActor(self, target)
+//   C3           ret
+constexpr uint32_t kRvaIsHostileThunk = 0x004DB010;
+constexpr uint32_t kRvaIsHostileImpl  = 0x002D4360;
+
+using IsHostileImplFn = bool(__thiscall*)(void* self, void* target);
+IsHostileImplFn g_origIsHostile = nullptr;
+volatile uint8_t g_hostileNullFlag = 0;
+
+bool __cdecl IsHostileToActor_Safe(void* /*registry*/, uint32_t /*stackId*/, void* self, void* target) {
+    if (g_hostileNullFlag && (!self || !target)) {
+        InterlockedIncrement(&g_hostileNullPrevented);
+        return false;
+    }
+    return g_origIsHostile(self, target);
+}
+
+bool PatchIsHostileToActor() {
+    static const uint8_t expected[14] = {
+        0x8B, 0x44, 0x24, 0x10,
+        0x8B, 0x4C, 0x24, 0x0C,
+        0x50,
+        0xE8, 0x42, 0x93, 0xDF, 0xFF
+    };
+    const uintptr_t site = g_exe + kRvaIsHostileThunk;
+    if (memcmp(reinterpret_cast<const void*>(site), expected, sizeof(expected)) != 0) {
+        Line("HostileNullFix: Actor.IsHostileToActor thunk bytes do not match TESV.exe 1.9.32.0: off");
+        return false;
+    }
+    g_origIsHostile = reinterpret_cast<IsHostileImplFn>(g_exe + kRvaIsHostileImpl);
+    const bool enable = Ini("HostileNullFix", 1) != 0;
+    g_hostileNullFlag = enable ? 1 : 0;
+    g_hostileNullFixOn = enable;
+
+    if (!WriteRel32(site, 0xE9, reinterpret_cast<uintptr_t>(&IsHostileToActor_Safe), 8)) {
+        g_hostileNullFlag = 0;
+        g_hostileNullFixOn = false;
+        Line("HostileNullFix: VirtualProtect failed: off");
+        return false;
+    }
+    g_hostileNullFixInstalled = true;
+    Line("HostileNullFix: Actor.IsHostileToActor null guard hooked (active=%d)", g_hostileNullFixOn ? 1 : 0);
+    return true;
+}
+
 }  // namespace
+
+void SetHostileNullFix(bool on) {
+    if (!g_hostileNullFixInstalled) return;
+    g_hostileNullFlag = on ? 1 : 0;
+    g_hostileNullFixOn = on;
+}
 
 void SetArrayCreateCap(bool on) {
     if (!g_arrayCapAvailable) return;
@@ -252,6 +309,7 @@ void InstallPhase1Fixes() {
     PatchGcBugFix();
     PatchArrayCreate();
     PatchSafeIntDiv();
+    PatchIsHostileToActor();
 }
 
 }  // namespace ws

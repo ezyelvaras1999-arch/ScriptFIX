@@ -132,6 +132,7 @@ void InstallPhase1Fixes();
 void SetGcBugFix(bool on);
 void SetArrayCreateCap(bool on);
 void SetSafeIntDiv(bool on);
+void SetHostileNullFix(bool on);
 
 inline bool g_gcFixInstalled = false;
 inline volatile bool g_gcFixOn = false;
@@ -139,6 +140,9 @@ inline bool g_arrayCapAvailable = false;
 inline volatile bool g_arrayCapOn = false;
 inline bool g_safeIntDivInstalled = false;
 inline volatile bool g_safeIntDivOn = false;
+inline bool g_hostileNullFixInstalled = false;
+inline volatile bool g_hostileNullFixOn = false;
+inline volatile LONG g_hostileNullPrevented = 0;
 
 // --- Open Papyrus Profiler adaptation (Profiler.cpp) --------------------------------------------------------------
 constexpr int kMaxTopScripts = 8;
@@ -161,6 +165,25 @@ inline volatile bool g_profilerOn = false;
 inline volatile bool g_hudShowTopScripts = true;
 inline TopScriptInfo g_topScripts[kMaxTopScripts] = {};
 inline volatile int g_topScriptCount = 0;
+
+// --- Main-thread DLL CPU sampling profiler (DllProfiler.cpp) ------------------------------------------------------
+constexpr int kMaxTopDlls = 6;
+struct TopDllInfo {
+    char name[48];
+    LONG64 hits;
+    float sharePct;
+};
+
+void InstallDllProfiler();
+void NotifyDllProfilerMainThread();
+void ResetDllProfiler();
+void RefreshDllProfilerSnapshot();
+
+inline bool g_dllProfilerInstalled = false;
+inline volatile bool g_dllProfilerOn = true;
+inline volatile bool g_hudShowTopDlls = true;
+inline TopDllInfo g_topDlls[kMaxTopDlls] = {};
+inline volatile int g_topDllCount = 0;
 
 // --- Independent HUD Monitor Settings -----------------------------------------------------------------------------
 inline volatile bool g_hudEnabled = false;

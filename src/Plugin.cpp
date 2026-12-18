@@ -86,9 +86,13 @@ void SaveIniSettings() {
         WritePrivateProfileStringA("ScriptLatencyFixLE", "ArrayCreateCap", g_arrayCapOn ? "1" : "0", ini);
     if (g_safeIntDivInstalled)
         WritePrivateProfileStringA("ScriptLatencyFixLE", "SafeIntDiv", g_safeIntDivOn ? "1" : "0", ini);
+    if (g_hostileNullFixInstalled)
+        WritePrivateProfileStringA("ScriptLatencyFixLE", "HostileNullFix", g_hostileNullFixOn ? "1" : "0", ini);
     if (g_profilerInstalled)
         WritePrivateProfileStringA("ScriptLatencyFixLE", "Profiler", g_profilerOn ? "1" : "0", ini);
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudShowTopScripts", g_hudShowTopScripts ? "1" : "0", ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "DllProfiler", g_dllProfilerOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudShowTopDlls", g_hudShowTopDlls ? "1" : "0", ini);
 
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudEnabled", g_hudEnabled ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudX));
@@ -149,6 +153,7 @@ void Install() {
     InstallRollover();
     InstallPhase1Fixes();
     InstallProfiler();
+    InstallDllProfiler();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
