@@ -145,7 +145,7 @@ inline volatile bool g_hostileNullFixOn = false;
 inline volatile LONG g_hostileNullPrevented = 0;
 
 // --- Open Papyrus Profiler adaptation (Profiler.cpp) --------------------------------------------------------------
-constexpr int kMaxTopScripts = 8;
+constexpr int kMaxTopScripts = 15;
 struct TopScriptInfo {
     char name[64];
     LONG64 slices;
@@ -163,11 +163,13 @@ bool ExportProfilerCsv();
 inline bool g_profilerInstalled = false;
 inline volatile bool g_profilerOn = false;
 inline volatile bool g_hudShowTopScripts = true;
+inline volatile int g_hudTopScriptsCount = 5;
+inline volatile bool g_profilerSortByMax = false;
 inline TopScriptInfo g_topScripts[kMaxTopScripts] = {};
 inline volatile int g_topScriptCount = 0;
 
 // --- Main-thread DLL CPU sampling profiler (DllProfiler.cpp) ------------------------------------------------------
-constexpr int kMaxTopDlls = 6;
+constexpr int kMaxTopDlls = 12;
 struct TopDllInfo {
     char name[48];
     LONG64 hits;
@@ -182,6 +184,7 @@ void RefreshDllProfilerSnapshot();
 inline bool g_dllProfilerInstalled = false;
 inline volatile bool g_dllProfilerOn = true;
 inline volatile bool g_hudShowTopDlls = true;
+inline volatile int g_hudTopDllsCount = 4;
 inline TopDllInfo g_topDlls[kMaxTopDlls] = {};
 inline volatile int g_topDllCount = 0;
 

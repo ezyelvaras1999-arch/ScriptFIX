@@ -127,19 +127,27 @@ DWORD WINAPI SamplerLoop(void*) {
 }  // namespace
 
 void NotifyDllProfilerMainThread() {
-    if (g_mainThread) return;
+    if (InterlockedCompareExchangePointer(reinterpret_cast<PVOID volatile*>(&g_mainThread), nullptr, nullptr) != nullptr)
+        return;
     const DWORD tid = GetCurrentThreadId();
     if (tid == 0) return;
     HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
     if (!h) return;
+    if (InterlockedCompareExchangePointer(reinterpret_cast<PVOID volatile*>(&g_mainThread), h, nullptr) != nullptr) {
+        CloseHandle(h);
+        return;
+    }
     g_mainTid = tid;
-    g_mainThread = h;
     Line("DllProfiler: captured main/render thread (tid=%lu)", static_cast<unsigned long>(tid));
 }
 
 void InstallDllProfiler() {
     g_dllProfilerOn = Ini("DllProfiler", 1) != 0;
     g_hudShowTopDlls = Ini("HudShowTopDlls", 1) != 0;
+    int dn = static_cast<int>(Ini("HudTopDllsCount", 4));
+    if (dn < 2) dn = 2;
+    if (dn > kMaxTopDlls) dn = kMaxTopDlls;
+    g_hudTopDllsCount = dn;
     RefreshModuleMap();
     if (!g_samplerThread) {
         g_samplerThread = CreateThread(nullptr, 0, &SamplerLoop, nullptr, 0, nullptr);

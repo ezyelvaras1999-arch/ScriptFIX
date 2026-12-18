@@ -19,7 +19,7 @@ CRITICAL_SECTION g_uiCs;
 volatile LONG g_uiCsState = 0;
 
 int g_width = 0, g_height = 0;
-int g_panelX = 0, g_panelY = 0, g_panelW = 650, g_panelH = 722;
+int g_panelX = 0, g_panelY = 0, g_panelW = 650, g_panelH = 754;
 int g_dragDX = 0, g_dragDY = 0;
 bool g_positioned = false, g_dragging = false, g_draggingHud = false;
 bool g_savedFlash = false, g_csvFlash = false;
@@ -117,9 +117,15 @@ void GetHudRect(int screenW, int screenH, int& hx, int& hy, int& hw, int& hh) {
     const bool showTop = ws::g_hudShowTopScripts && ws::g_profilerInstalled;
     const bool showDlls = ws::g_hudShowTopDlls && ws::g_dllProfilerInstalled;
     hw = static_cast<int>(((showTop || showDlls) ? 296.0f : 268.0f) * s);
+    int sRows = ws::g_hudTopScriptsCount;
+    if (sRows < 3) sRows = 3;
+    if (sRows > ws::kMaxTopScripts) sRows = ws::kMaxTopScripts;
+    int dRows = ws::g_hudTopDllsCount;
+    if (dRows < 2) dRows = 2;
+    if (dRows > ws::kMaxTopDlls) dRows = ws::kMaxTopDlls;
     float baseH = 108.0f;
-    if (showTop) baseH += 94.0f;
-    if (showDlls) baseH += 82.0f;
+    if (showTop) baseH += 22.0f + sRows * 15.0f;
+    if (showDlls) baseH += 20.0f + dRows * 14.5f;
     hh = static_cast<int>(baseH * s);
     if (hw > screenW) hw = screenW;
     if (hh > screenH) hh = screenH;
@@ -308,7 +314,10 @@ void SampleTelemetry() {
     }
 
     if (ws::g_profilerOn) ws::RefreshProfilerSnapshot();
-    if (ws::g_dllProfilerOn) ws::RefreshDllProfilerSnapshot();
+    if (ws::g_dllProfilerOn) {
+        ws::NotifyDllProfilerMainThread();
+        ws::RefreshDllProfilerSnapshot();
+    }
 }
 
 void ResetStats() {
@@ -372,9 +381,13 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     // Open Papyrus Profiler adaptation: Top 5 heaviest scripts
     if (ws::g_hudShowTopScripts && ws::g_profilerInstalled) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
-                ws::g_profilerOn ? "Top Scripts (Profiler):" : "Profiler desligado", 12.0f * s);
+                !ws::g_profilerOn ? "Profiler desligado"
+                : (ws::g_profilerSortByMax ? "Top Scripts (Pico max ms):" : "Top Scripts (Total %):"), 12.0f * s);
         sy += 16.0f * s;
-        const int n = ws::g_topScriptCount > 5 ? 5 : static_cast<int>(ws::g_topScriptCount);
+        int maxS = ws::g_hudTopScriptsCount;
+        if (maxS < 3) maxS = 3;
+        if (maxS > ws::kMaxTopScripts) maxS = ws::kMaxTopScripts;
+        const int n = ws::g_topScriptCount > maxS ? maxS : static_cast<int>(ws::g_topScriptCount);
         if (n == 0) {
             AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colMuted, "A aguardar execucao...", 11.5f * s);
             sy += 15.0f * s;
@@ -382,8 +395,12 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
             for (int i = 0; i < n; ++i) {
                 const ws::TopScriptInfo& ts = ws::g_topScripts[i];
                 AddText(fx + 10.0f * s, sy, fw - 102.0f * s, g_colText, ts.name, 11.5f * s);
-                _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.0f%%  %.0fms", ts.sharePct, ts.totalMs);
-                AddText(fx + fw - 92.0f * s, sy, 84.0f * s, ts.sharePct >= 30.0f ? g_colBad : g_colMuted, buf, 11.5f * s);
+                if (ws::g_profilerSortByMax)
+                    _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.2fms pk", ts.maxUs / 1000.0f);
+                else
+                    _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.0f%%  %.0fms", ts.sharePct, ts.totalMs);
+                const bool hot = ws::g_profilerSortByMax ? (ts.maxUs >= 5000.0f) : (ts.sharePct >= 30.0f);
+                AddText(fx + fw - 92.0f * s, sy, 84.0f * s, hot ? g_colBad : g_colMuted, buf, 11.5f * s);
                 sy += 15.0f * s;
             }
         }
@@ -395,7 +412,10 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
                 ws::g_dllProfilerOn ? "Top DLLs (CPU Main):" : "DLL Profiler desligado", 12.0f * s);
         sy += 16.0f * s;
-        const int nd = ws::g_topDllCount > 4 ? 4 : static_cast<int>(ws::g_topDllCount);
+        int maxD = ws::g_hudTopDllsCount;
+        if (maxD < 2) maxD = 2;
+        if (maxD > ws::kMaxTopDlls) maxD = ws::kMaxTopDlls;
+        const int nd = ws::g_topDllCount > maxD ? maxD : static_cast<int>(ws::g_topDllCount);
         if (nd == 0) {
             AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colMuted, "A recolher amostras...", 11.5f * s);
         } else {
@@ -641,10 +661,32 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
         AddRect(static_cast<float>(x + 465), static_cast<float>(y + 574), 30.0f, 26.0f, g_colBtn);
         AddText(static_cast<float>(x + 475), static_cast<float>(y + 577), 20.0f, g_colText, "+", 17.0f);
 
+        // List size & sort controls
+        AddText(static_cast<float>(x + 24), static_cast<float>(y + 616), 72.0f, g_colText, "Scripts:", 14.5f);
+        AddRect(static_cast<float>(x + 92), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 101), static_cast<float>(y + 614), 16.0f, g_colText, "-", 16.0f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d", static_cast<int>(ws::g_hudTopScriptsCount));
+        AddText(static_cast<float>(x + 124), static_cast<float>(y + 615), 26.0f, g_colAccent, buf, 14.5f);
+        AddRect(static_cast<float>(x + 152), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 160), static_cast<float>(y + 614), 16.0f, g_colText, "+", 16.0f);
+
+        AddText(static_cast<float>(x + 196), static_cast<float>(y + 616), 54.0f, g_colText, "DLLs:", 14.5f);
+        AddRect(static_cast<float>(x + 246), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 255), static_cast<float>(y + 614), 16.0f, g_colText, "-", 16.0f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d", static_cast<int>(ws::g_hudTopDllsCount));
+        AddText(static_cast<float>(x + 278), static_cast<float>(y + 615), 26.0f, g_colAccent, buf, 14.5f);
+        AddRect(static_cast<float>(x + 306), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 314), static_cast<float>(y + 614), 16.0f, g_colText, "+", 16.0f);
+
+        AddRect(static_cast<float>(x + 356), static_cast<float>(y + 612), 240.0f, 24.0f,
+                ws::g_profilerSortByMax ? g_colSwitchOn : g_colBtn);
+        AddText(static_cast<float>(x + 368), static_cast<float>(y + 615), 220.0f, g_colText,
+                ws::g_profilerSortByMax ? "Ordem Scripts: Pico (max ms)" : "Ordem Scripts: Total (%)", 13.5f);
+
         // Live summary
         _snprintf_s(buf, sizeof buf, _TRUNCATE, "Roll: %lld (%.1f/s) | Adapt: %lld | NullGuard: %ld | Erros skip: %lld",
                     ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls, ws::g_hostileNullPrevented, ws::g_unformatted);
-        AddText(static_cast<float>(x + 22), static_cast<float>(y + 618), static_cast<float>(pw - 44), g_colMuted, buf, 14.0f);
+        AddText(static_cast<float>(x + 22), static_cast<float>(y + 650), static_cast<float>(pw - 44), g_colMuted, buf, 14.0f);
 
         // Bottom buttons: Reset, Export CSV, Guardar
         AddRect(static_cast<float>(x + 20), static_cast<float>(y + ph - 44), 126.0f, 28.0f, g_colBtn);
@@ -810,6 +852,27 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         } else if (mx >= x + 465 && mx <= x + 495) {
             float v = ws::g_maxExtraBudgetMs + 0.25f;
             ws::g_maxExtraBudgetMs = v > 5.0f ? 5.0f : v;
+        }
+        return true;
+    }
+
+    // List size & sort controls
+    if (my >= y + 612 && my <= y + 636) {
+        if (mx >= x + 92 && mx <= x + 118) {
+            int v = ws::g_hudTopScriptsCount - 1;
+            ws::g_hudTopScriptsCount = v < 3 ? 3 : v;
+        } else if (mx >= x + 152 && mx <= x + 178) {
+            int v = ws::g_hudTopScriptsCount + 1;
+            ws::g_hudTopScriptsCount = v > ws::kMaxTopScripts ? ws::kMaxTopScripts : v;
+        } else if (mx >= x + 246 && mx <= x + 272) {
+            int v = ws::g_hudTopDllsCount - 1;
+            ws::g_hudTopDllsCount = v < 2 ? 2 : v;
+        } else if (mx >= x + 306 && mx <= x + 332) {
+            int v = ws::g_hudTopDllsCount + 1;
+            ws::g_hudTopDllsCount = v > ws::kMaxTopDlls ? ws::kMaxTopDlls : v;
+        } else if (mx >= x + 356 && mx <= x + 596) {
+            ws::g_profilerSortByMax = !ws::g_profilerSortByMax;
+            ws::RefreshProfilerSnapshot();
         }
         return true;
     }

@@ -93,6 +93,11 @@ void SaveIniSettings() {
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudShowTopScripts", g_hudShowTopScripts ? "1" : "0", ini);
     WritePrivateProfileStringA("ScriptLatencyFixLE", "DllProfiler", g_dllProfilerOn ? "1" : "0", ini);
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudShowTopDlls", g_hudShowTopDlls ? "1" : "0", ini);
+    snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudTopScriptsCount));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTopScriptsCount", buf, ini);
+    snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudTopDllsCount));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTopDllsCount", buf, ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "ProfilerSortByMax", g_profilerSortByMax ? "1" : "0", ini);
 
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudEnabled", g_hudEnabled ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudX));

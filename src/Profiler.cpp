@@ -156,6 +156,11 @@ void InstallProfiler() {
 
     const bool enable = Ini("Profiler", 1) != 0;
     g_hudShowTopScripts = Ini("HudShowTopScripts", 1) != 0;
+    int sn = static_cast<int>(Ini("HudTopScriptsCount", 5));
+    if (sn < 3) sn = 3;
+    if (sn > kMaxTopScripts) sn = kMaxTopScripts;
+    g_hudTopScriptsCount = sn;
+    g_profilerSortByMax = Ini("ProfilerSortByMax", 0) != 0;
     g_profilerOn = enable;
     if (!WriteRelJump(site, reinterpret_cast<uintptr_t>(&HookedTaskletProcess), 6)) {
         g_profilerOn = false;
@@ -201,7 +206,10 @@ void RefreshProfilerSnapshot() {
     }
     ReleaseSRWLockShared(&g_profLock);
 
-    std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.ms > b.ms; });
+    if (g_profilerSortByMax)
+        std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.maxUs > b.maxUs; });
+    else
+        std::sort(tmp, tmp + count, [](const Temp& a, const Temp& b) { return a.ms > b.ms; });
     const int n = count > kMaxTopScripts ? kMaxTopScripts : count;
     for (int i = 0; i < n; ++i) {
         TopScriptInfo& dst = g_topScripts[i];
