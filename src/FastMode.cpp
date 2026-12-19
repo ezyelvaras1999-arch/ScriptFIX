@@ -104,12 +104,13 @@ char __fastcall Push(uintptr_t queue, uintptr_t /*edx*/, uintptr_t packet) {
 }
 
 SRWLOCK g_ownLock = SRWLOCK_INIT;
+uintptr_t g_nativeCallTrampoline = 0;
 thread_local bool t_holdsOwnLock = false;
 thread_local uintptr_t t_checkedFn = 0, t_checkedStack = 0, t_checkedSelf = 0;
 
 // IFunction::Call (__thiscall, vtable slot 15 = +0x3C on x86)
 int __fastcall NativeCall(uintptr_t fn, uintptr_t /*edx*/, uintptr_t* stack, void* logger, void* vm, uint8_t tasklet) {
-    const uintptr_t gameCall = Virtual(fn, 15 * kPtrSize);
+    const uintptr_t gameCall = g_nativeCallTrampoline ? g_nativeCallTrampoline : Virtual(fn, 15 * kPtrSize);
     uint8_t guard = 0;
     uintptr_t self = 0;
     if (g_ready && Virtual(fn, 19 * kPtrSize) != Addr(aScriptCallable)) {
@@ -211,10 +212,36 @@ bool __fastcall Check(uintptr_t fn, uintptr_t /*edx*/, uintptr_t stack, uintptr_
 }
 
 volatile uintptr_t g_lastMarked = 0;
-const char kMarkCall[] = "\xFF\x50\x50";  // call dword ptr [eax+0x50] on x86
+// Verified bytes in TESV.exe 1.9.32.0:
+//   aCheckCall (0x00850D13, 5B): 8B 42 4C FF D0     (mov eax, [edx+0x4C]; call eax)
+//   aMarkCall  (0x0084A2C8, 6B): 8B 52 50 50 FF D2  (mov edx, [edx+0x50]; push eax; call edx)
+//   aNativeCall(0x00846CB0, 6B): 81 EC 20 08 00 00  (sub esp, 0x820)
+const char kCheckCall[] = "\x8B\x42\x4C\xFF\xD0";
+const char kMarkCall[]  = "\x8B\x52\x50\x50\xFF\xD2";
+const char kNativePrologue[] = "\x81\xEC\x20\x08\x00\x00";
+
 void __fastcall RecordMark(uintptr_t fn, uintptr_t /*edx*/, bool callable) {
     g_lastMarked = fn;
     ThisCall<void>(Virtual(fn, 20 * kPtrSize), fn, callable);
+}
+
+// Called from aCheckCall (0x00C50D13): ecx = IFunction*, esi = BSScript::Stack*, edx = vtable
+__declspec(naked) void CheckStub() {
+    __asm {
+        push 0      // ebp = 0 (LE uses FPO; TestOk safely queues guarded natives)
+        push esi    // BSScript::Stack*
+        call Check  // __fastcall(ecx=fn, edx=vtable, stack, ebp) -> ret 8
+        ret
+    }
+}
+
+// Called from aMarkCall (0x00C4A2C8): ecx = IFunction*, eax = bool callable
+__declspec(naked) void MarkStub() {
+    __asm {
+        push eax
+        call RecordMark  // __fastcall(ecx=fn, edx=ignored, callable) -> ret 4
+        ret
+    }
 }
 
 bool Audited(uintptr_t fn) {
@@ -244,35 +271,38 @@ void FastModeAtLoad() {
         Line("FastMode=0: leaving VM update job, native call, and push as vanilla");
         return;
     }
-    if (!HasAddr(aJobSlot) || !HasAddr(aVmJob) || !HasAddr(aNativeCall) || !HasAddr(aPush) || !HasAddr(aPushFn)) {
+    if (!HasAddr(aNativeCall) || !HasAddr(aPush) || !HasAddr(aPushFn) || !HasAddr(aVmVtable) || !HasAddr(aVmUpdate)) {
         Line("FastMode: missing TESV.exe 1.9.32.0 RVAs (see ScriptLatencyFixLE_Addresses.ini): FastMode off");
         return;
     }
-    if (!Swap(Addr(aJobSlot), aVmJob, reinterpret_cast<void*>(&VmUpdateJob)))
-        Note("the VM update job slot is not the game's: FastMode off");
-    // Exact x86 call-site bytes must be verified for TESV.exe 1.9.32.0
-    g_loadHooks = Swap(Addr(aPush), aPushFn, reinterpret_cast<void*>(&Push));
-    if (!g_loadHooks) Note("the task-queue push is not the game's: FastMode off");
+    const bool pushOk = Swap(Addr(aPush), aPushFn, reinterpret_cast<void*>(&Push));
+    if (!pushOk) Note("the task-queue push is not the game's: FastMode off");
+    const bool nativeOk = pushOk && Detour(aNativeCall, kNativePrologue, 6,
+                                           reinterpret_cast<void*>(&NativeCall), &g_nativeCallTrampoline);
+    if (pushOk && !nativeOk) Note("the native call prologue did not match: FastMode off");
+    g_loadHooks = pushOk && nativeOk;
 }
 
 void FastModeAtPostPostLoad() {
     if (!g_loadHooks || !HasAddr(aCheckCall)) return;
-    // Exact x86 call-site bytes must be verified for TESV.exe 1.9.32.0
+    g_checkHook = CallSite(aCheckCall, kCheckCall, 5, "", 0, reinterpret_cast<void*>(&CheckStub), true);
+    if (!g_checkHook) Note("FastMode: aCheckCall bytes did not match: FastMode off");
 }
 
 void FastModeInstall() {
-    const bool fast = g_loadHooks && g_checkHook && HasAddr(aJobSlot) &&
-                      Read<uintptr_t>(Addr(aJobSlot)) == reinterpret_cast<uintptr_t>(&VmUpdateJob) &&
+    const bool fast = g_loadHooks && g_checkHook && g_rolloverInstalled &&
                       HasAddr(aMarkCall) &&
-                      CallSite(aMarkCall, kMarkCall, 3, "", 0, reinterpret_cast<void*>(&RecordMark), false);
+                      CallSite(aMarkCall, kMarkCall, 6, "", 0, reinterpret_cast<void*>(&MarkStub), false);
     if (Ini("FastMode", 1) && !fast)
-        Line("FastMode: off (awaiting verified 1.9.32.0 call-site RVAs/bytes in ScriptLatencyFixLE_Addresses.ini)");
+        Line("FastMode: off (load=%d check=%d rollover=%d mark=%d)",
+             g_loadHooks ? 1 : 0, g_checkHook ? 1 : 0, g_rolloverInstalled ? 1 : 0, HasAddr(aMarkCall) ? 1 : 0);
     Line("FastMode=%d", fast ? 1 : 0);
     if (!fast) return;
 
     g_fastOn = true;
+    // Verified on Skyrim LE 1.9.32.0: SkyrimVM::SetCallableFromTasklets is vtable slot 24 (+0x60, 0x00C4A160).
     const auto setCallable = [](const Row& row, bool callable) {
-        ThisCall<void>(Virtual(g_vm, 25 * kPtrSize), g_vm, row.script, "", row.name, callable);
+        ThisCall<void>(Virtual(g_vm, 24 * kPtrSize), g_vm, row.script, "", row.name, callable);
     };
     int markedCount = 0, foreign = 0;
     const auto pass = [&](bool callable) {
@@ -298,7 +328,7 @@ void FastModeInstall() {
     pass(false);
     g_ready = true;
     pass(true);
-    Write(Addr(aMarkCall), kMarkCall, 3);
+    Write(Addr(aMarkCall), kMarkCall, 6);
     Line("tasklet natives marked=%d, foreign=%d", markedCount, foreign);
 }
 

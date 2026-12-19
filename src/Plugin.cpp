@@ -131,6 +131,11 @@ DWORD WINAPI CountsLoop(void*) {
              g_rollCalls, g_rollTicks * g_msPerTick * 1000,
              g_adaptiveCalls, g_adaptiveTicks * g_msPerTick * 1000,
              g_lastMsgWaiting, g_unformatted, g_overlap, g_frozen, g_ordered, g_pended, refused, byTest);
+        if (g_crowdEngineOn) {
+            Line("crowd actors=%ld mass=%ld faces=%ld farPhys=%ld paced=%lld scriptGuard=%lld",
+                 g_crowdActors, g_crowdMassMode, g_crowdFaceCurrent, g_crowdFarPhysActive,
+                 g_crowdPacedFrames, g_crowdScriptGuardHits);
+        }
     }
 }
 
@@ -150,15 +155,17 @@ void Install() {
     QueryPerformanceFrequency(&freq);
     g_msPerTick = 1000.0 / static_cast<double>(freq.QuadPart);
 
+    // Install Rollover first so FastMode can rely on RolloverUpdate's EnterSection/LeaveSection hooks.
+    InstallRollover();
     FastModeInstall();
-    // Install all non-FastMode levers unconditionally so they can be toggled live in KHA-OS;
+    // Install all remaining levers unconditionally so they can be toggled live in KHA-OS;
     // each lever reads its initial INI state internally.
     NoStackDumps();
     InstallErrorSkipFormat();
-    InstallRollover();
     InstallPhase1Fixes();
     InstallProfiler();
     InstallDllProfiler();
+    InstallCrowdEngine();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))

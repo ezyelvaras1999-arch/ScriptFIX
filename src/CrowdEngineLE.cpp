@@ -1,0 +1,400 @@
+// CrowdEngineLE.cpp — Essential Crowd Engine 2.3.6 backport for Skyrim LE (TESV.exe 1.9.32.0, x86).
+// Every address and expected byte sequence in this file was verified directly on TESV.exe 1.9.32.0.
+// Backports: ProcessLists MassMode heartbeat, FaceLimit, FarPhysics, PhysicsPace, ScriptGuard, AIBudget tuning.
+// Pure policy helpers live in CrowdCore.h (no CommonLib dependency).
+#include "Common.h"
+#include "CrowdCore.h"
+#include <cmath>
+#include <cstdio>
+
+namespace ws {
+
+// --- Configuration globals (loaded from [ScriptLatencyFixLE] in INI) ---
+bool g_crowdEngineOn = true;
+int g_crowdMassThreshold = 60;
+bool g_crowdFaceLimitOn = true;
+int g_crowdAnimatedFaces = 50;
+int g_crowdAnimatedFacesMass = 10;
+bool g_crowdFarPhysicsOn = true;
+float g_crowdMassNavDist = 2048.0f;
+float g_crowdMassNavDistHidden = 1024.0f;
+bool g_crowdPhysicsPaceOn = true;
+bool g_crowdScriptGuardOn = true;
+bool g_crowdAIBudgetOn = true;
+
+// --- Live telemetry ---
+volatile LONG g_crowdActors = 0;
+volatile LONG g_crowdMassMode = 0;
+volatile LONG g_crowdFaceCurrent = 0;
+volatile LONG g_crowdFarPhysActive = 0;
+volatile LONG64 g_crowdPacedFrames = 0;
+volatile LONG64 g_crowdScriptGuardHits = 0;
+
+namespace {
+
+// Verified TESV.exe 1.9.32.0 RVAs (ImageBase = 0x00400000)
+constexpr uintptr_t kRvaProcessListsPtr = 0x00EE32E8;       // VA 0x012E32E8
+constexpr uintptr_t kRvaProcessListsCallSite = 0x00294895;  // VA 0x00694895 (call 0x0075D2A0)
+constexpr uintptr_t kRvaProcessListsUpdate = 0x0035D2A0;    // VA 0x0075D2A0
+
+constexpr uintptr_t kRvaFaceGenMgrPtr = 0x00EE3538;         // VA 0x012E3538
+constexpr uintptr_t kRvaIniFacesToMorph = 0x00E5D2D4;       // VA 0x0125D2D4 (default 10)
+
+constexpr uintptr_t kRvaUseNavMeshMove = 0x00E75BA8;        // VA 0x01275BA8 (byte, default 1)
+constexpr uintptr_t kRvaVisNavDistIni = 0x00E75BC0;         // VA 0x01275BC0 (float, default 4096)
+constexpr uintptr_t kRvaHidNavDistIni = 0x00E75BB4;         // VA 0x01275BB4 (float, default 2048)
+constexpr uintptr_t kRvaVisNavDist2Cache = 0x01738C8C;      // VA 0x01B38C8C (float cache)
+constexpr uintptr_t kRvaHidNavDist2Cache = 0x01738C88;      // VA 0x01B38C88 (float cache)
+
+constexpr uintptr_t kRvaSetStepTimeCallSite = 0x00294747;   // VA 0x00694747 (call 0x00D0DB50)
+constexpr uintptr_t kRvaSetStepTime = 0x0090DB50;           // VA 0x00D0DB50
+constexpr uintptr_t kRvaFrameDelta = 0x00ED18E4;            // VA 0x012D18E4
+constexpr uintptr_t kRvaStepLen = 0x00ED18E0;               // VA 0x012D18E0
+constexpr uintptr_t kRvaFrameTime = 0x00ED18DC;             // VA 0x012D18DC
+constexpr uintptr_t kRvaCarry = 0x017B5E20;                 // VA 0x01BB5E20
+constexpr uintptr_t kRvaTimeScale = 0x00EC2410;             // VA 0x012C2410
+constexpr uintptr_t kRvaMaxTime = 0x00ED19E8;               // VA 0x012D19E8
+
+constexpr uintptr_t kRvaHandlePolicyVtbl = 0x00CEBA1C;      // VA 0x010EBA1C
+constexpr uintptr_t kRvaHandlePolicySlot4 = 0x004B4310;     // VA 0x008B4310
+
+constexpr uintptr_t kRvaHeadTrackPerFrame = 0x00E75AB4;     // VA 0x01275AB4 (default 10)
+constexpr uintptr_t kRvaMaxActorsToAvoid = 0x00EC98C0;      // VA 0x012C98C0 (default 10)
+constexpr uintptr_t kRvaMaxNumActorHit = 0x00E89F20;        // VA 0x01289F20 (default 5)
+
+inline uintptr_t Exe(uintptr_t rva) { return g_exe + rva; }
+
+// --- Safe relative call patching ---
+bool WriteRelCall(uintptr_t site, uintptr_t target, uintptr_t expectedTarget) {
+    if (*reinterpret_cast<const uint8_t*>(site) != 0xE8) return false;
+    const int32_t oldRel = *reinterpret_cast<const int32_t*>(site + 1);
+    const uintptr_t oldTarget = site + 5 + oldRel;
+    if (expectedTarget && oldTarget != expectedTarget) return false;
+
+    const int32_t newRel = static_cast<int32_t>(target - (site + 5));
+    DWORD oldProt = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(site), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    *reinterpret_cast<int32_t*>(site + 1) = newRel;
+    VirtualProtect(reinterpret_cast<void*>(site), 5, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site), 5);
+    return true;
+}
+
+// --- 1. FaceLimit ---
+bool g_faceRead = false;
+bool g_faceDisabled = false;
+uint32_t g_faceFound = 10;
+
+void UpdateFaceLimit(bool mass) {
+    if (!g_crowdFaceLimitOn || g_faceDisabled) return;
+    uintptr_t mgr = *reinterpret_cast<const uintptr_t*>(Exe(kRvaFaceGenMgrPtr));
+    if (!mgr) return;
+
+    auto* pMorph = reinterpret_cast<uint32_t*>(mgr + 0x04);
+    if (!g_faceRead) {
+        g_faceRead = true;
+        g_faceFound = *pMorph;
+        if (!ce::core::PlausibleFaceLimit(g_faceFound)) {
+            g_faceDisabled = true;
+            Line("[CrowdEngine] FaceLimit: unexpected numActorsToMorph=%u, left untouched", g_faceFound);
+            return;
+        }
+        Line("[CrowdEngine] FaceLimit ready (found=%u, normal=%d, mass=%d)",
+             g_faceFound, g_crowdAnimatedFaces, g_crowdAnimatedFacesMass);
+    }
+
+    const uint32_t want = ce::core::AnimatedFaces(
+        mass,
+        static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 0),
+        static_cast<uint32_t>(g_crowdAnimatedFacesMass > 0 ? g_crowdAnimatedFacesMass : 1),
+        g_faceFound);
+    if (want == 0) return;
+
+    if (*pMorph != want) {
+        *pMorph = want;
+        *reinterpret_cast<uint32_t*>(Exe(kRvaIniFacesToMorph)) = want;
+    }
+    g_crowdFaceCurrent = static_cast<LONG>(want);
+}
+
+// --- 2. FarPhysics (navmesh far mode cache scaling) ---
+float g_visEngine2 = 0.0f;
+float g_hidEngine2 = 0.0f;
+uint8_t g_navFound = 1;
+bool g_farSaved = false;
+
+bool PlausibleDist2(float d2) {
+    return std::isfinite(d2) && d2 >= 64.0f * 64.0f && d2 <= 1.0e10f;
+}
+
+void UpdateFarPhysics(bool mass) {
+    if (!g_crowdFarPhysicsOn) return;
+    auto* pVis2 = reinterpret_cast<float*>(Exe(kRvaVisNavDist2Cache));
+    auto* pHid2 = reinterpret_cast<float*>(Exe(kRvaHidNavDist2Cache));
+    auto* pUseNav = reinterpret_cast<uint8_t*>(Exe(kRvaUseNavMeshMove));
+
+    if (!g_farSaved) {
+        if (!PlausibleDist2(*pVis2) || !PlausibleDist2(*pHid2)) return;
+        g_visEngine2 = *pVis2;
+        g_hidEngine2 = *pHid2;
+        g_navFound = *pUseNav;
+        g_farSaved = true;
+        Line("[CrowdEngine] FarPhysics ready (vis=%.0f, hid=%.0f, useNav=%u)",
+             std::sqrt(g_visEngine2), std::sqrt(g_hidEngine2), g_navFound);
+    }
+
+    const float visEngine = std::sqrt(g_visEngine2);
+    const float hidEngine = std::sqrt(g_hidEngine2);
+    const float visWant = mass ? ce::core::MassFarDist(visEngine, g_crowdMassNavDist) : visEngine;
+    const float hidWant = mass ? ce::core::MassFarDist(hidEngine, g_crowdMassNavDistHidden) : hidEngine;
+    const float visWant2 = (visWant != visEngine) ? (visWant * visWant) : g_visEngine2;
+    const float hidWant2 = (hidWant != hidEngine) ? (hidWant * hidWant) : g_hidEngine2;
+
+    if (*pVis2 != visWant2) *pVis2 = visWant2;
+    if (*pHid2 != hidWant2) *pHid2 = hidWant2;
+    const uint8_t wantNav = mass ? uint8_t{1} : g_navFound;
+    if (*pUseNav != wantNav) *pUseNav = wantNav;
+    g_crowdFarPhysActive = mass ? 1 : 0;
+}
+
+// --- 3. AIBudget (dynamic combat/crowd setting scaling) ---
+bool g_aiSaved = false;
+int g_htFound = 10;
+int g_avoidFound = 10;
+uint32_t g_hitFound = 5;
+
+void UpdateAIBudget(bool mass) {
+    if (!g_crowdAIBudgetOn) return;
+    auto* pHT = reinterpret_cast<int*>(Exe(kRvaHeadTrackPerFrame));
+    auto* pAvoid = reinterpret_cast<int*>(Exe(kRvaMaxActorsToAvoid));
+    auto* pHit = reinterpret_cast<uint32_t*>(Exe(kRvaMaxNumActorHit));
+
+    if (!g_aiSaved) {
+        g_htFound = *pHT;
+        g_avoidFound = *pAvoid;
+        g_hitFound = *pHit;
+        g_aiSaved = true;
+        Line("[CrowdEngine] AIBudget ready (headTrack=%d, maxAvoid=%d, maxHit=%u)",
+             g_htFound, g_avoidFound, g_hitFound);
+    }
+
+    const int wantHT = mass ? (g_htFound > 4 ? 4 : g_htFound) : g_htFound;
+    const int wantAvoid = mass ? (g_avoidFound > 4 ? 4 : g_avoidFound) : g_avoidFound;
+    const uint32_t wantHit = mass ? (g_hitFound > 4 ? 4u : g_hitFound) : g_hitFound;
+
+    if (*pHT != wantHT) *pHT = wantHT;
+    if (*pAvoid != wantAvoid) *pAvoid = wantAvoid;
+    if (*pHit != wantHit) *pHit = wantHit;
+}
+
+// --- 4. ProcessLists heartbeat & MassMode ---
+using ProcessListsUpdateFn = void(__thiscall*)(void*);
+ProcessListsUpdateFn g_origProcessListsUpdate = nullptr;
+
+uint32_t ReadActorCountSafe(uintptr_t pl) {
+    if (!pl) return 0;
+    uint32_t total = 0;
+    __try {
+        // On TESV.exe 1.9.32.0 (verified in 0x0075C9B0 and 0x0075C7B0):
+        // BSTArray<ActorHandle> at +0x40 (size +0x48) and +0x4C (size +0x54).
+        const uint32_t c1 = *reinterpret_cast<const uint32_t*>(pl + 0x48);
+        const uint32_t c2 = *reinterpret_cast<const uint32_t*>(pl + 0x54);
+        if (c1 <= 4096) total += c1;
+        if (c2 <= 4096) total += c2;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return total;
+}
+
+void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
+    if (g_crowdEngineOn) {
+        const uint32_t actors = ReadActorCountSafe(reinterpret_cast<uintptr_t>(self));
+        g_crowdActors = static_cast<LONG>(actors);
+
+        const uint32_t thr = static_cast<uint32_t>(g_crowdMassThreshold > 10 ? g_crowdMassThreshold : 60);
+        const bool wasMass = (g_crowdMassMode != 0);
+        // Hysteresis (enter at threshold, exit at 80% of threshold)
+        const bool isMass = wasMass ? (actors >= (thr * 4) / 5) : (actors >= thr);
+        if (isMass != wasMass) {
+            g_crowdMassMode = isMass ? 1 : 0;
+            Line("[CrowdEngine] MassMode -> %s (actors=%u, threshold=%u)",
+                 isMass ? "ON" : "OFF", actors, thr);
+        }
+
+        UpdateFaceLimit(isMass);
+        UpdateFarPhysics(isMass);
+        UpdateAIBudget(isMass);
+    }
+
+    if (g_origProcessListsUpdate) {
+        g_origProcessListsUpdate(self);
+    }
+}
+
+// --- 5. PhysicsPace (SetStepTime hook at 0x00694747 -> 0x00D0DB50) ---
+using SetStepTimeFn = void(__cdecl*)(float delta, int complex, int arg3);
+SetStepTimeFn g_origSetStepTime = nullptr;
+float g_avgDelta = 0.0f;
+bool g_twoSteps = false;
+
+void __cdecl HookSetStepTime(float delta, int complex, int arg3) {
+    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || complex != 0 || g_crowdMassMode == 0 ||
+        !(delta > 0.0f) || !std::isfinite(delta)) {
+        g_avgDelta = 0.0f;
+        g_twoSteps = false;
+        g_origSetStepTime(delta, complex, arg3);
+        return;
+    }
+
+    const float scale = *reinterpret_cast<const float*>(Exe(kRvaTimeScale));
+    const float maxTime = *reinterpret_cast<const float*>(Exe(kRvaMaxTime));
+    const float shortStep = maxTime * scale;
+    const float longStep = (shortStep > (1.0f / 30.0f) * scale) ? shortStep : (1.0f / 30.0f) * scale;
+    if (!(shortStep > 0.0f) || !std::isfinite(shortStep) || !(longStep > 0.0f)) {
+        g_origSetStepTime(delta, complex, arg3);
+        return;
+    }
+
+    g_avgDelta = (g_avgDelta > 0.0f) ? (g_avgDelta + 0.25f * (delta - g_avgDelta)) : delta;
+    if (g_twoSteps) {
+        if (g_avgDelta < 1.15f * longStep) g_twoSteps = false;
+    } else {
+        if (g_avgDelta > 1.25f * longStep) g_twoSteps = true;
+    }
+
+    const float stepLen = g_twoSteps
+        ? std::clamp(g_avgDelta * 0.5f, shortStep, longStep)
+        : std::clamp(g_avgDelta, shortStep, longStep);
+    const float maxFrame = g_twoSteps ? (2.0f * stepLen) : stepLen;
+
+    auto* pFrameDelta = reinterpret_cast<float*>(Exe(kRvaFrameDelta));
+    auto* pStep = reinterpret_cast<float*>(Exe(kRvaStepLen));
+    auto* pFrameTime = reinterpret_cast<float*>(Exe(kRvaFrameTime));
+    auto* pCarry = reinterpret_cast<float*>(Exe(kRvaCarry));
+
+    *pFrameDelta = delta;
+    *pStep = stepLen;
+
+    float sim = *pCarry + delta;
+    if (sim > maxFrame) sim = maxFrame;
+    float carry = (*pCarry + delta) - sim;
+    // Cap carry-over to at most 1 step so slow frames never snowball after a combat spike.
+    if (carry > stepLen) carry = stepLen;
+    if (carry < 0.0f) carry = 0.0f;
+
+    *pFrameTime = sim;
+    *pCarry = carry;
+    InterlockedIncrement64(&g_crowdPacedFrames);
+}
+
+// --- 6. ScriptGuard (HandlePolicy vtable slot 4: GetHandleForObject) ---
+using GetHandleFn = uint64_t(__thiscall*)(const void*, uint32_t, const void*);
+GetHandleFn g_origGetHandle = nullptr;
+
+bool IsDeadObject(const void* obj) {
+    if (!obj) return false;
+    uintptr_t vtbl = 0;
+    __try {
+        vtbl = *reinterpret_cast<const uintptr_t*>(obj);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+    if (vtbl >= g_exe && vtbl < g_imageEnd) return false;
+    if (vtbl < 0x10000) return true;
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(vtbl), &mbi, sizeof(mbi))) return true;
+    constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return mbi.State != MEM_COMMIT || (mbi.Protect & kReadable) == 0 ||
+           (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0;
+}
+
+uint64_t __fastcall HookGetHandleForObject(const void* self, void* /*edx*/, uint32_t type, const void* src) {
+    if (g_crowdEngineOn && g_crowdScriptGuardOn && src && IsDeadObject(src)) {
+        const LONG64 hits = InterlockedIncrement64(&g_crowdScriptGuardHits);
+        if (hits <= 20) {
+            Line("[CrowdEngine] SCRIPTGUARD: dead object (type=0x%X, ptr=%p) -> returning None%s",
+                 type, src, hits == 20 ? " (further logs suppressed)" : "");
+        }
+        src = nullptr;
+    }
+    return g_origGetHandle(self, type, src);
+}
+
+}  // namespace
+
+void InstallCrowdEngine() {
+    g_crowdEngineOn = Ini("CrowdEngine", 1) != 0;
+    g_crowdMassThreshold = static_cast<int>(Ini("CrowdMassThreshold", 60));
+    if (g_crowdMassThreshold < 15) g_crowdMassThreshold = 15;
+
+    g_crowdFaceLimitOn = Ini("FaceLimit", 1) != 0;
+    g_crowdAnimatedFaces = static_cast<int>(Ini("AnimatedFaces", 50));
+    g_crowdAnimatedFacesMass = static_cast<int>(Ini("AnimatedFacesMass", 10));
+
+    g_crowdFarPhysicsOn = Ini("FarPhysics", 1) != 0;
+    g_crowdMassNavDist = IniFloat("MassNavMoveDist", 2048.0f);
+    g_crowdMassNavDistHidden = IniFloat("MassNavMoveDistHidden", 1024.0f);
+
+    g_crowdPhysicsPaceOn = Ini("PhysicsPace", 1) != 0;
+    g_crowdScriptGuardOn = Ini("ScriptGuard", 1) != 0;
+    g_crowdAIBudgetOn = Ini("AIBudget", 1) != 0;
+
+    if (!g_crowdEngineOn) {
+        Line("[CrowdEngine] disabled in INI");
+        return;
+    }
+
+    // 1. Hook ProcessLists::Update call site (0x00694895 -> 0x0075D2A0)
+    g_origProcessListsUpdate = reinterpret_cast<ProcessListsUpdateFn>(Exe(kRvaProcessListsUpdate));
+    if (WriteRelCall(Exe(kRvaProcessListsCallSite),
+                     reinterpret_cast<uintptr_t>(&HookProcessListsUpdate),
+                     Exe(kRvaProcessListsUpdate))) {
+        Line("[CrowdEngine] ProcessLists heartbeat hooked at %08X (MassThreshold=%d)",
+             static_cast<uint32_t>(Exe(kRvaProcessListsCallSite)), g_crowdMassThreshold);
+    } else {
+        Line("[CrowdEngine] ProcessLists heartbeat skipped (unexpected bytes at %08X)",
+             static_cast<uint32_t>(Exe(kRvaProcessListsCallSite)));
+    }
+
+    // 2. Hook SetStepTime call site (0x00694747 -> 0x00D0DB50) for PhysicsPace
+    if (g_crowdPhysicsPaceOn) {
+        g_origSetStepTime = reinterpret_cast<SetStepTimeFn>(Exe(kRvaSetStepTime));
+        if (WriteRelCall(Exe(kRvaSetStepTimeCallSite),
+                         reinterpret_cast<uintptr_t>(&HookSetStepTime),
+                         Exe(kRvaSetStepTime))) {
+            Line("[CrowdEngine] PhysicsPace hooked at %08X",
+                 static_cast<uint32_t>(Exe(kRvaSetStepTimeCallSite)));
+        } else {
+            Line("[CrowdEngine] PhysicsPace skipped (unexpected bytes at %08X)",
+                 static_cast<uint32_t>(Exe(kRvaSetStepTimeCallSite)));
+        }
+    }
+
+    // 3. Hook SkyrimScript::HandlePolicy vtable slot 4 for ScriptGuard
+    if (g_crowdScriptGuardOn) {
+        auto* slot = reinterpret_cast<uintptr_t*>(Exe(kRvaHandlePolicyVtbl) + 4 * sizeof(uintptr_t));
+        const uintptr_t expected = Exe(kRvaHandlePolicySlot4);
+        if (*slot == expected) {
+            g_origGetHandle = reinterpret_cast<GetHandleFn>(*slot);
+            DWORD oldProt = 0;
+            if (VirtualProtect(slot, sizeof(uintptr_t), PAGE_READWRITE, &oldProt)) {
+                *slot = reinterpret_cast<uintptr_t>(&HookGetHandleForObject);
+                VirtualProtect(slot, sizeof(uintptr_t), oldProt, &oldProt);
+                Line("[CrowdEngine] ScriptGuard installed (HandlePolicy slot 4 = %08X)",
+                     static_cast<uint32_t>(expected));
+            }
+        } else {
+            Line("[CrowdEngine] ScriptGuard skipped (HandlePolicy slot 4=%08X, expected %08X)",
+                 static_cast<uint32_t>(*slot), static_cast<uint32_t>(expected));
+        }
+    }
+
+    Note("CrowdEngine LE active (FaceLimit=%d FarPhysics=%d PhysicsPace=%d ScriptGuard=%d AIBudget=%d)",
+         g_crowdFaceLimitOn ? 1 : 0, g_crowdFarPhysicsOn ? 1 : 0, g_crowdPhysicsPaceOn ? 1 : 0,
+         g_crowdScriptGuardOn ? 1 : 0, g_crowdAIBudgetOn ? 1 : 0);
+}
+
+}  // namespace ws

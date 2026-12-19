@@ -16,6 +16,7 @@ uint32_t __fastcall RolloverUpdate(uintptr_t vm, uintptr_t /*edx*/, float ms) {
     FastModeLeaveSection();
     QueryPerformanceCounter(&t1);
 
+    NotifyMainThreadHeartbeat();
     const int32_t msgWaiting = Read<int32_t>(vm + g_off.vmMsgCount);
     InterlockedExchange(&g_lastMsgWaiting, msgWaiting);
     if (!g_rolloverOn || msgWaiting <= 0) return result;
@@ -29,7 +30,9 @@ uint32_t __fastcall RolloverUpdate(uintptr_t vm, uintptr_t /*edx*/, float ms) {
     const bool doAdaptive = !doRollover && g_adaptiveBudget && maxExtra >= floorMs;
     if (!doRollover && !doAdaptive) return result;
 
-    const float sliceMs = doRollover ? left : maxExtra;
+    // Cap single-frame combat bursts so heavy multi-NPC fights never stall the render thread.
+    float sliceMs = doRollover ? left : maxExtra;
+    if (msgWaiting >= 40 && sliceMs > 4.0f) sliceMs = 4.0f;
 
     Lock(vm + g_off.vmFreezeLock);
     if (Read<int32_t>(vm + g_off.vmState) == 0) {

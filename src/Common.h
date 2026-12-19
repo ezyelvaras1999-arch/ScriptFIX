@@ -230,6 +230,7 @@ struct BucketStat {
 
 void InstallDllProfiler();
 void NotifyDllProfilerMainThread();
+void NotifyMainThreadHeartbeat();
 void ResetDllProfiler();
 void RefreshDllProfilerSnapshot();
 int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame);
@@ -240,6 +241,8 @@ inline volatile bool g_dllProfilerOn = true;
 inline volatile bool g_hudShowTopDlls = true;
 inline volatile int g_hudTopDllsCount = 4;
 inline volatile float g_hitchThresholdMs = 25.0f;
+inline volatile bool g_hangWatchdogOn = true;
+inline volatile float g_hangTimeoutSec = 5.0f;
 inline TopDllInfo g_topDlls[kMaxTopDlls] = {};
 inline volatile int g_topDllCount = 0;
 
@@ -290,5 +293,26 @@ inline volatile LONG64 g_unformatted = 0;
 inline volatile LONG64 g_overlap = 0, g_frozen = 0;
 inline volatile LONG64 g_ordered = 0, g_pended = 0;
 inline volatile LONG64 g_refused[kTests] = {};
+
+
+// --- Crowd Engine LE backport (CrowdEngineLE.cpp) -----------------------------------------------------------------
+void InstallCrowdEngine();
+extern bool g_crowdEngineOn;
+extern int g_crowdMassThreshold;
+extern bool g_crowdFaceLimitOn;
+extern int g_crowdAnimatedFaces;
+extern int g_crowdAnimatedFacesMass;
+extern bool g_crowdFarPhysicsOn;
+extern float g_crowdMassNavDist;
+extern float g_crowdMassNavDistHidden;
+extern bool g_crowdPhysicsPaceOn;
+extern bool g_crowdScriptGuardOn;
+extern bool g_crowdAIBudgetOn;
+extern volatile LONG g_crowdActors;
+extern volatile LONG g_crowdMassMode;
+extern volatile LONG g_crowdFaceCurrent;
+extern volatile LONG g_crowdFarPhysActive;
+extern volatile LONG64 g_crowdPacedFrames;
+extern volatile LONG64 g_crowdScriptGuardHits;
 
 }  // namespace ws

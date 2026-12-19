@@ -54,6 +54,8 @@ volatile float g_lastFrameMs = 16.67f;
 volatile LONG g_hitchCount = 0;
 DWORD g_lastHitchLogMs = 0;
 DWORD g_lastQueueLogMs = 0;
+volatile DWORD g_lastHeartbeatTick = 0;
+volatile LONG g_hangDumped = 0;
 
 // Real-Time Log ring
 SRWLOCK g_logLock = SRWLOCK_INIT;
@@ -166,12 +168,55 @@ void SafeSampleStack(const CONTEXT& ctx, uintptr_t* addrs, int& outCount) {
     }
 }
 
+void DumpHangStack(DWORD idleMs) {
+    RefreshModuleMap();
+    if (SuspendThread(g_mainThread) == static_cast<DWORD>(-1)) return;
+    CONTEXT ctx = {};
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    const BOOL ok = GetThreadContext(g_mainThread, &ctx);
+    uintptr_t stackAddrs[16];
+    int stackCount = 0;
+    if (ok) SafeSampleStack(ctx, stackAddrs, stackCount);
+    ResumeThread(g_mainThread);
+    if (!ok || stackCount <= 0) return;
+
+    char firstSym[80] = "unknown";
+    AcquireSRWLockShared(&g_dllLock);
+    Line("[HANG DETECTED] main thread tid=%lu sem heartbeat ha %.1fs (msgWaiting=%ld, rollover=%lld, adaptive=%lld)",
+         static_cast<unsigned long>(g_mainTid), idleMs / 1000.0f, g_lastMsgWaiting, g_rollCalls, g_adaptiveCalls);
+    for (int i = 0; i < stackCount; ++i) {
+        const uintptr_t addr = stackAddrs[i];
+        const int mi = LookupModuleIdxLocked(addr);
+        if (mi >= 0) {
+            const uintptr_t off = addr - g_mods[mi].base;
+            if (i == 0) _snprintf_s(firstSym, sizeof firstSym, _TRUNCATE, "%s+0x%X", g_mods[mi].name, static_cast<unsigned>(off));
+            Line("  #%02d %s+0x%X (0x%08X)", i, g_mods[mi].name, static_cast<unsigned>(off), static_cast<unsigned>(addr));
+        } else {
+            if (i == 0) _snprintf_s(firstSym, sizeof firstSym, _TRUNCATE, "0x%08X", static_cast<unsigned>(addr));
+            Line("  #%02d 0x%08X", i, static_cast<unsigned>(addr));
+        }
+    }
+    ReleaseSRWLockShared(&g_dllLock);
+    PushLogEvent(lkError, static_cast<float>(idleMs), "HANG %.1fs em %s", idleMs / 1000.0f, firstSym);
+}
+
 DWORD WINAPI SamplerLoop(void*) {
     while (InterlockedCompareExchange(&g_stopSampler, 0, 0) == 0) {
-        Sleep(4);  // ~250 Hz sampling when active
-        if (!g_dllProfilerOn || !g_mainThread) continue;
+        Sleep(g_dllProfilerOn ? 4 : 200);
+        if (!g_mainThread) continue;
 
         const DWORD now = GetTickCount();
+        // Hang Watchdog: independent of DllProfiler sampling; dumps stack once per stall > HangWatchdogSec
+        if (g_hangWatchdogOn && g_lastHeartbeatTick != 0 && !g_hangDumped) {
+            const DWORD idleMs = now - g_lastHeartbeatTick;
+            const DWORD limitMs = static_cast<DWORD>(g_hangTimeoutSec * 1000.0f);
+            if (idleMs >= limitMs && InterlockedExchange(&g_hangDumped, 1) == 0) {
+                DumpHangStack(idleMs);
+                continue;
+            }
+        }
+        if (!g_dllProfilerOn) continue;
+
         if (g_modCount == 0 || (now - g_lastModRefresh) > 5000) RefreshModuleMap();
 
         const bool isHitch = g_lastFrameMs >= g_hitchThresholdMs;
@@ -285,7 +330,13 @@ void ClearLogEvents() {
     ReleaseSRWLockExclusive(&g_logLock);
 }
 
+void NotifyMainThreadHeartbeat() {
+    g_lastHeartbeatTick = GetTickCount();
+    if (g_hangDumped) InterlockedExchange(&g_hangDumped, 0);
+}
+
 void RecordFrameTimeMs(float dtMs) {
+    NotifyMainThreadHeartbeat();
     if (dtMs <= 0.0f || dtMs > 5000.0f) return;
     g_lastFrameMs = dtMs;
 
@@ -375,14 +426,20 @@ void InstallDllProfiler() {
     g_hudTopDllsCount = dn;
     g_hitchThresholdMs = IniFloat("HitchThresholdMs", 25.0f);
     if (g_hitchThresholdMs < 10.0f) g_hitchThresholdMs = 10.0f;
+    g_hangWatchdogOn = Ini("HangWatchdog", 1) != 0;
+    float wt = IniFloat("HangWatchdogSec", 5.0f);
+    if (wt < 2.0f) wt = 2.0f;
+    if (wt > 30.0f) wt = 30.0f;
+    g_hangTimeoutSec = wt;
     RefreshModuleMap();
     if (!g_samplerThread) {
         g_samplerThread = CreateThread(nullptr, 0, &SamplerLoop, nullptr, 0, nullptr);
         if (g_samplerThread) {
             SetThreadPriority(g_samplerThread, THREAD_PRIORITY_BELOW_NORMAL);
             g_dllProfilerInstalled = true;
-            Line("DllProfiler: ready (active=%d, hudTopDlls=%d, hitchMs=%.0f)",
-                 g_dllProfilerOn ? 1 : 0, g_hudShowTopDlls ? 1 : 0, g_hitchThresholdMs);
+            Line("DllProfiler: ready (active=%d, hudTopDlls=%d, hitchMs=%.0f, watchdog=%d/%.0fs)",
+                 g_dllProfilerOn ? 1 : 0, g_hudShowTopDlls ? 1 : 0, g_hitchThresholdMs,
+                 g_hangWatchdogOn ? 1 : 0, g_hangTimeoutSec);
         } else {
             Line("DllProfiler: CreateThread failed: off");
         }
