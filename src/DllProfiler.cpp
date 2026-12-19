@@ -180,6 +180,11 @@ void DumpHangStack(DWORD idleMs) {
     ResumeThread(g_mainThread);
     if (!ok || stackCount <= 0) return;
 
+    // Ignore the engine's normal loading-screen wait loop (TESV.exe+0x6F71DB: KERNEL32!Sleep inside loader).
+    for (int i = 0; i < stackCount && i < 6; ++i) {
+        if (stackAddrs[i] == g_exe + 0x6F71DB) return;
+    }
+
     char firstSym[80] = "unknown";
     AcquireSRWLockShared(&g_dllLock);
     Line("[HANG DETECTED] main thread tid=%lu sem heartbeat ha %.1fs (msgWaiting=%ld, rollover=%lld, adaptive=%lld)",

@@ -300,6 +300,10 @@ void FastModeInstall() {
     if (!fast) return;
 
     g_fastOn = true;
+    if (GetModuleHandleA("PapyrusExtenderLE.dll") || GetModuleHandleA("po3_PapyrusExtender.dll") ||
+        GetModuleHandleA("PapyrusExtender.dll")) {
+        Line("FastMode: PapyrusExtenderLE detected; its natives stay foreign/ordered on the VM thread");
+    }
     // Verified on Skyrim LE 1.9.32.0: SkyrimVM::SetCallableFromTasklets is vtable slot 24 (+0x60, 0x00C4A160).
     const auto setCallable = [](const Row& row, bool callable) {
         ThisCall<void>(Virtual(g_vm, 24 * kPtrSize), g_vm, row.script, "", row.name, callable);
