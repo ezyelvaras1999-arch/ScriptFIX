@@ -186,7 +186,8 @@ void __cdecl OnMessage(Message* msg) {
         g_dataLoaded = true;
         Install();
     }
-    if (msg->type == 3 || msg->type == 7) CheckWatchedSites();  // kPostLoadGame, kNewGame
+    if (msg->type == 2 || msg->type == 7) ClearLongStringPool();  // kPreLoadGame, kNewGame
+    if (msg->type == 3 || msg->type == 7) CheckWatchedSites();    // kPostLoadGame, kNewGame
     if (msg->type == 1) FastModeAtPostPostLoad();               // kPostPostLoad
 }
 }  // namespace
@@ -273,6 +274,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
         return false;
     }
     FastModeAtLoad();
+    InstallLongStringFix();
     return true;
 }
 }

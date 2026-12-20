@@ -315,4 +315,12 @@ extern volatile LONG g_crowdFarPhysActive;
 extern volatile LONG64 g_crowdPacedFrames;
 extern volatile LONG64 g_crowdScriptGuardHits;
 
+
+// --- Papyrus Long String Fix (LongStringFix.cpp) ------------------------------------------------------------------
+void InstallLongStringFix();
+void ClearLongStringPool();
+extern bool g_longStringFixOn;
+extern bool g_longStringFixInstalled;
+extern volatile LONG64 g_longStringsFixed;
+
 }  // namespace ws
