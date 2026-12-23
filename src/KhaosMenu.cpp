@@ -19,7 +19,7 @@ CRITICAL_SECTION g_uiCs;
 volatile LONG g_uiCsState = 0;
 
 int g_width = 0, g_height = 0;
-int g_panelX = 0, g_panelY = 0, g_panelW = 650, g_panelH = 754;
+int g_panelX = 0, g_panelY = 0, g_panelW = 650, g_panelH = 762;
 int g_dragDX = 0, g_dragDY = 0;
 bool g_positioned = false, g_dragging = false, g_draggingHud = false;
 bool g_savedFlash = false, g_csvFlash = false;
@@ -129,14 +129,14 @@ void GetHudRect(int screenW, int screenH, int& hx, int& hy, int& hw, int& hh) {
     if (s > 1.80f) s = 1.80f;
     const bool showTop = ws::g_hudShowTopScripts && ws::g_profilerInstalled;
     const bool showDlls = ws::g_hudShowTopDlls && ws::g_dllProfilerInstalled;
-    hw = static_cast<int>(((showTop || showDlls) ? 296.0f : 268.0f) * s);
+    hw = static_cast<int>(((showTop || showDlls) ? 312.0f : 284.0f) * s);
     int sRows = ws::g_hudTopScriptsCount;
     if (sRows < 3) sRows = 3;
     if (sRows > ws::kMaxTopScripts) sRows = ws::kMaxTopScripts;
     int dRows = ws::g_hudTopDllsCount;
     if (dRows < 2) dRows = 2;
     if (dRows > ws::kMaxTopDlls) dRows = ws::kMaxTopDlls;
-    float baseH = 108.0f;
+    float baseH = 130.0f;
     if (showTop) baseH += 22.0f + sRows * 15.0f;
     if (showDlls) baseH += 20.0f + dRows * 14.5f;
     hh = static_cast<int>(baseH * s);
@@ -715,20 +715,37 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     }
 
     char buf[160];
+    const LONG tier = ws::g_crowdTier;
+    const char* tierLbl = tier >= 2 ? "MASS" : (tier == 1 ? "MED" : "NORM");
+    const DWORD tierBg = tier >= 2 ? 0xDD6A2C2C : (tier == 1 ? 0xDD6A5420 : 0xDD284F36);
+    const DWORD tierFg = tier >= 2 ? g_colBad : (tier == 1 ? g_colWarn : g_colGood);
+
     _snprintf_s(buf, sizeof buf, _TRUNCATE, "FPS: %.1f  (%.1f ms)", g_fps, g_frameMs);
-    AddText(fx + 10.0f * s, fy + 8.0f * s, fw - 20.0f * s, g_colText, buf, 15.0f * s);
+    AddText(fx + 10.0f * s, fy + 8.0f * s, fw - 74.0f * s, g_colText, buf, 15.0f * s);
+
+    // Right-aligned Crowd Tier badge
+    const float badgeW = 54.0f * s, badgeH = 17.0f * s;
+    const float badgeX = fx + fw - badgeW - 8.0f * s, badgeY = fy + 7.5f * s;
+    AddRect(badgeX, badgeY, badgeW, badgeH, tierBg);
+    AddText(badgeX + (tier == 1 ? 12.0f : 8.0f) * s, badgeY + 1.5f * s, badgeW - 8.0f * s, tierFg, tierLbl, 11.5f * s);
+
+    const bool fastActive = ws::g_fastOn && !ws::g_paused;
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Atores: %ld  |  FastMode: %s",
+                ws::g_crowdActors, fastActive ? "ON" : "FILA");
+    AddText(fx + 10.0f * s, fy + 27.0f * s, fw - 20.0f * s,
+            fastActive ? g_colGood : g_colWarn, buf, 12.5f * s);
 
     const LONG q = ws::g_lastMsgWaiting;
     const DWORD qCol = q > 10 ? g_colBad : (q == 0 ? g_colGood : g_colAccent);
     _snprintf_s(buf, sizeof buf, _TRUNCATE, "Fila Papyrus: %ld msg(s)", q);
-    AddText(fx + 10.0f * s, fy + 28.0f * s, fw - 20.0f * s, qCol, buf, 14.0f * s);
+    AddText(fx + 10.0f * s, fy + 46.0f * s, fw - 20.0f * s, qCol, buf, 13.5f * s);
 
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Roll: %lld (+%.0f/s)  |  Adapt: %lld",
-                ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls);
-    AddText(fx + 10.0f * s, fy + 47.0f * s, fw - 20.0f * s, g_colMuted, buf, 12.5f * s);
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Roll: %lld (+%.0f/s) | Adapt: %lld | Pac: %lld",
+                ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls, ws::g_crowdPacedFrames);
+    AddText(fx + 10.0f * s, fy + 65.0f * s, fw - 20.0f * s, g_colMuted, buf, 11.8f * s);
 
     // Compact 60s mini-graph
-    const float gx = fx + 8.0f * s, gy = fy + 66.0f * s;
+    const float gx = fx + 8.0f * s, gy = fy + 84.0f * s;
     const float gw = fw - 16.0f * s, gh = 34.0f * s;
     AddRect(gx, gy, gw, gh, 0x80090C10);
     float maxVal = 10.0f;
@@ -1051,10 +1068,40 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
         AddText(static_cast<float>(x + 368), static_cast<float>(y + 615), 220.0f, g_colText,
                 ws::g_profilerSortByMax ? "Ordem Scripts: Pico (max ms)" : "Ordem Scripts: Total (%)", 13.5f);
 
+        // Friendly color-coded Live Status Strip (y + 646..676)
+        const float stripY = static_cast<float>(y + 646);
+        const float stripH = 26.0f;
+        const float stripW = static_cast<float>(pw - 36);
+        AddRect(static_cast<float>(x + 18), stripY, stripW, stripH, 0xFF131920);
+        AddRect(static_cast<float>(x + 18), stripY, 3.0f, stripH, g_colAccent);
+
+        const LONG mTier = ws::g_crowdTier;
+        const char* mTierStr = mTier >= 2 ? "MASS" : (mTier == 1 ? "MED" : "NORM");
+        const DWORD mTierCol = mTier >= 2 ? g_colBad : (mTier == 1 ? g_colWarn : g_colGood);
+        const bool mFast = ws::g_fastOn && !ws::g_paused;
+
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "FPS %.1f", g_fps);
+        AddText(static_cast<float>(x + 28), stripY + 5.0f, 82.0f,
+                g_fps >= 45.0f ? g_colGood : (g_fps >= 25.0f ? g_colWarn : g_colBad), buf, 13.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Atores %ld", ws::g_crowdActors);
+        AddText(static_cast<float>(x + 114), stripY + 5.0f, 92.0f, g_colText, buf, 13.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Tier %s", mTierStr);
+        AddText(static_cast<float>(x + 208), stripY + 5.0f, 88.0f, mTierCol, buf, 13.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Fast %s", mFast ? "ON" : "FILA");
+        AddText(static_cast<float>(x + 300), stripY + 5.0f, 86.0f, mFast ? g_colGood : g_colWarn, buf, 13.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Guard %lld", ws::g_crowdScriptGuardHits);
+        AddText(static_cast<float>(x + 392), stripY + 5.0f, 108.0f,
+                ws::g_crowdScriptGuardHits > 0 ? g_colAccent : g_colMuted, buf, 13.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "LongStr %lld", ws::g_longStringsFixed);
+        AddText(static_cast<float>(x + 506), stripY + 5.0f, 118.0f,
+                ws::g_longStringsFixed > 0 ? g_colGood : g_colMuted, buf, 13.5f);
+
         // Live summary
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Roll: %lld (%.1f/s) | Adapt: %lld | NullGuard: %ld | Erros skip: %lld",
-                    ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls, ws::g_hostileNullPrevented, ws::g_unformatted);
-        AddText(static_cast<float>(x + 22), static_cast<float>(y + 650), static_cast<float>(pw - 44), g_colMuted, buf, 14.0f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE,
+                    "Roll: %lld (%.1f/s) | Adapt: %lld | Pac: %lld | Overlap: %lld | NullGuard: %ld",
+                    ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls,
+                    ws::g_crowdPacedFrames, ws::g_overlap, ws::g_hostileNullPrevented);
+        AddText(static_cast<float>(x + 22), static_cast<float>(y + 682), static_cast<float>(pw - 44), g_colMuted, buf, 12.8f);
 
         // Bottom buttons: Reset, Export CSV, Abrir Profiler, Guardar
         AddRect(static_cast<float>(x + 18), static_cast<float>(y + ph - 44), 118.0f, 28.0f, g_colBtn);

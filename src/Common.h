@@ -298,7 +298,11 @@ inline volatile LONG64 g_refused[kTests] = {};
 // --- Crowd Engine LE backport (CrowdEngineLE.cpp) -----------------------------------------------------------------
 void InstallCrowdEngine();
 extern bool g_crowdEngineOn;
+extern int g_crowdMidThreshold;
 extern int g_crowdMassThreshold;
+extern volatile LONG g_crowdTier;
+extern volatile float g_crowdFps;
+extern volatile float g_crowdFrameMs;
 extern bool g_crowdFaceLimitOn;
 extern int g_crowdAnimatedFaces;
 extern int g_crowdAnimatedFacesMass;

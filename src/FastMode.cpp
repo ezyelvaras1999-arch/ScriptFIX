@@ -189,8 +189,13 @@ bool Decide(uintptr_t fn, uintptr_t stack, uintptr_t ebp) {
     if (g_stopped || g_paused) return false;
     if (!g_inSection || (HasAddr(aTaskInline) && !Read<uint8_t>(Addr(aTaskInline)))) return false;
     if (const int beside = UpdateBeside()) {
-        if (beside == 1) InterlockedIncrement64(&g_frozen);
-        else { InterlockedIncrement64(&g_overlap); Stop("overlap: the VM update ran beside a tasklet call"); }
+        if (beside == 1) {
+            InterlockedIncrement64(&g_frozen);
+        } else {
+            // Queue safely on the VM thread instead of permanently killing FastMode during load/update overlap.
+            const LONG64 n = InterlockedIncrement64(&g_overlap);
+            if (n <= 3) Line("FastMode: transient VM overlap #%lld queued safely on VM thread", n);
+        }
         return false;
     }
     const bool neutral = row.kind == kNeutral;

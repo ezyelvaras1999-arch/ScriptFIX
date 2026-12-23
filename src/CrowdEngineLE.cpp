@@ -11,6 +11,7 @@ namespace ws {
 
 // --- Configuration globals (loaded from [ScriptLatencyFixLE] in INI) ---
 bool g_crowdEngineOn = true;
+int g_crowdMidThreshold = 35;
 int g_crowdMassThreshold = 60;
 bool g_crowdFaceLimitOn = true;
 int g_crowdAnimatedFaces = 50;
@@ -25,6 +26,10 @@ bool g_crowdAIBudgetOn = true;
 // --- Live telemetry ---
 volatile LONG g_crowdActors = 0;
 volatile LONG g_crowdMassMode = 0;
+volatile LONG g_crowdTier = 0;        // 0=Normal, 1=Medium, 2=Mass
+volatile float g_crowdFps = 0.0f;
+volatile float g_crowdFrameMs = 0.0f;
+static LARGE_INTEGER g_lastFrameQpc = {};
 volatile LONG g_crowdFaceCurrent = 0;
 volatile LONG g_crowdFarPhysActive = 0;
 volatile LONG64 g_crowdPacedFrames = 0;
@@ -85,7 +90,7 @@ bool g_faceRead = false;
 bool g_faceDisabled = false;
 uint32_t g_faceFound = 10;
 
-void UpdateFaceLimit(bool mass) {
+void UpdateFaceLimit(int tier) {
     if (!g_crowdFaceLimitOn || g_faceDisabled) return;
     uintptr_t mgr = *reinterpret_cast<const uintptr_t*>(Exe(kRvaFaceGenMgrPtr));
     if (!mgr) return;
@@ -103,11 +108,13 @@ void UpdateFaceLimit(bool mass) {
              g_faceFound, g_crowdAnimatedFaces, g_crowdAnimatedFacesMass);
     }
 
-    const uint32_t want = ce::core::AnimatedFaces(
-        mass,
-        static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 0),
-        static_cast<uint32_t>(g_crowdAnimatedFacesMass > 0 ? g_crowdAnimatedFacesMass : 1),
-        g_faceFound);
+    const uint32_t want = (tier == 1)
+        ? ((g_crowdAnimatedFaces > 25) ? 25u : static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 10))
+        : ce::core::AnimatedFaces(
+            tier >= 2,
+            static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 0),
+            static_cast<uint32_t>(g_crowdAnimatedFacesMass > 0 ? g_crowdAnimatedFacesMass : 1),
+            g_faceFound);
     if (want == 0) return;
 
     if (*pMorph != want) {
@@ -163,7 +170,7 @@ int g_htFound = 10;
 int g_avoidFound = 10;
 uint32_t g_hitFound = 5;
 
-void UpdateAIBudget(bool mass) {
+void UpdateAIBudget(int tier) {
     if (!g_crowdAIBudgetOn) return;
     auto* pHT = reinterpret_cast<int*>(Exe(kRvaHeadTrackPerFrame));
     auto* pAvoid = reinterpret_cast<int*>(Exe(kRvaMaxActorsToAvoid));
@@ -178,9 +185,11 @@ void UpdateAIBudget(bool mass) {
              g_htFound, g_avoidFound, g_hitFound);
     }
 
-    const int wantHT = mass ? (g_htFound > 4 ? 4 : g_htFound) : g_htFound;
-    const int wantAvoid = mass ? (g_avoidFound > 4 ? 4 : g_avoidFound) : g_avoidFound;
-    const uint32_t wantHit = mass ? (g_hitFound > 4 ? 4u : g_hitFound) : g_hitFound;
+    const int wantHT = (tier >= 2) ? (g_htFound > 4 ? 4 : g_htFound)
+                     : (tier == 1) ? (g_htFound > 6 ? 6 : g_htFound) : g_htFound;
+    const int wantAvoid = (tier >= 2) ? (g_avoidFound > 4 ? 4 : g_avoidFound)
+                        : (tier == 1) ? (g_avoidFound > 6 ? 6 : g_avoidFound) : g_avoidFound;
+    const uint32_t wantHit = (tier >= 2) ? (g_hitFound > 4 ? 4u : g_hitFound) : g_hitFound;
 
     if (*pHT != wantHT) *pHT = wantHT;
     if (*pAvoid != wantAvoid) *pAvoid = wantAvoid;
@@ -208,23 +217,51 @@ uint32_t ReadActorCountSafe(uintptr_t pl) {
 }
 
 void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
+    // Live frame-time & FPS tracking
+    LARGE_INTEGER nowQpc;
+    QueryPerformanceCounter(&nowQpc);
+    if (g_lastFrameQpc.QuadPart != 0 && g_msPerTick > 0.0) {
+        const float dtMs = static_cast<float>((nowQpc.QuadPart - g_lastFrameQpc.QuadPart) * g_msPerTick);
+        if (dtMs > 0.5f && dtMs < 2000.0f) {
+            const float prev = g_crowdFrameMs;
+            const float smooth = (prev > 0.1f) ? (prev + 0.12f * (dtMs - prev)) : dtMs;
+            g_crowdFrameMs = smooth;
+            g_crowdFps = 1000.0f / smooth;
+        }
+    }
+    g_lastFrameQpc = nowQpc;
+
     if (g_crowdEngineOn) {
         const uint32_t actors = ReadActorCountSafe(reinterpret_cast<uintptr_t>(self));
         g_crowdActors = static_cast<LONG>(actors);
 
-        const uint32_t thr = static_cast<uint32_t>(g_crowdMassThreshold > 10 ? g_crowdMassThreshold : 60);
-        const bool wasMass = (g_crowdMassMode != 0);
-        // Hysteresis (enter at threshold, exit at 80% of threshold)
-        const bool isMass = wasMass ? (actors >= (thr * 4) / 5) : (actors >= thr);
-        if (isMass != wasMass) {
-            g_crowdMassMode = isMass ? 1 : 0;
-            Line("[CrowdEngine] MassMode -> %s (actors=%u, threshold=%u)",
-                 isMass ? "ON" : "OFF", actors, thr);
+        const uint32_t midThr = static_cast<uint32_t>(g_crowdMidThreshold > 10 ? g_crowdMidThreshold : 35);
+        const uint32_t massThr = static_cast<uint32_t>(g_crowdMassThreshold > static_cast<int>(midThr) ? g_crowdMassThreshold : 60);
+        const int prevTier = static_cast<int>(g_crowdTier);
+        int tier = prevTier;
+        if (actors >= massThr) {
+            tier = 2;
+        } else if (prevTier == 2 && actors >= (massThr * 4) / 5) {
+            tier = 2;
+        } else if (actors >= midThr) {
+            tier = 1;
+        } else if (prevTier >= 1 && actors >= (midThr * 4) / 5) {
+            tier = 1;
+        } else {
+            tier = 0;
         }
 
-        UpdateFaceLimit(isMass);
+        if (tier != prevTier) {
+            g_crowdTier = tier;
+            g_crowdMassMode = (tier >= 2) ? 1 : 0;
+            const char* name = (tier == 2) ? "MASS" : (tier == 1 ? "MED" : "NORMAL");
+            Line("[CrowdEngine] Tier -> %s (actors=%u, mid=%u, mass=%u)", name, actors, midThr, massThr);
+        }
+
+        const bool isMass = (tier >= 2);
+        UpdateFaceLimit(tier);
         UpdateFarPhysics(isMass);
-        UpdateAIBudget(isMass);
+        UpdateAIBudget(tier);
     }
 
     if (g_origProcessListsUpdate) {
@@ -327,6 +364,8 @@ uint64_t __fastcall HookGetHandleForObject(const void* self, void* /*edx*/, uint
 
 void InstallCrowdEngine() {
     g_crowdEngineOn = Ini("CrowdEngine", 1) != 0;
+    g_crowdMidThreshold = static_cast<int>(Ini("CrowdMidThreshold", 35));
+    if (g_crowdMidThreshold < 10) g_crowdMidThreshold = 10;
     g_crowdMassThreshold = static_cast<int>(Ini("CrowdMassThreshold", 60));
     if (g_crowdMassThreshold < 15) g_crowdMassThreshold = 15;
 

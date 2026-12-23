@@ -132,9 +132,10 @@ DWORD WINAPI CountsLoop(void*) {
              g_adaptiveCalls, g_adaptiveTicks * g_msPerTick * 1000,
              g_lastMsgWaiting, g_unformatted, g_overlap, g_frozen, g_ordered, g_pended, refused, byTest);
         if (g_crowdEngineOn) {
-            Line("crowd actors=%ld mass=%ld faces=%ld farPhys=%ld paced=%lld scriptGuard=%lld",
-                 g_crowdActors, g_crowdMassMode, g_crowdFaceCurrent, g_crowdFarPhysActive,
-                 g_crowdPacedFrames, g_crowdScriptGuardHits);
+            Line("crowd actors=%ld tier=%ld mass=%ld fps=%.1f ft=%.1fms faces=%ld farPhys=%ld paced=%lld scriptGuard=%lld longStr=%lld",
+                 g_crowdActors, g_crowdTier, g_crowdMassMode, g_crowdFps, g_crowdFrameMs,
+                 g_crowdFaceCurrent, g_crowdFarPhysActive,
+                 g_crowdPacedFrames, g_crowdScriptGuardHits, g_longStringsFixed);
         }
     }
 }

@@ -1,0 +1,42 @@
+name: Build ScriptLatencyFixLE (x86)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x86 (32-bit)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Build ScriptLatencyFixLE.dll
+        shell: pwsh
+        run: |
+          .\build.ps1
+
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\SKSE\Plugins | Out-Null
+          Copy-Item build\ScriptLatencyFixLE.dll dist\SKSE\Plugins\
+          Copy-Item build\ScriptLatencyFixLE.pdb dist\SKSE\Plugins\
+          Copy-Item ScriptLatencyFixLE.ini dist\SKSE\Plugins\
+          Copy-Item ScriptLatencyFixLE_Addresses.ini dist\SKSE\Plugins\
+          Compress-Archive -Path dist\SKSE -DestinationPath ScriptLatencyFixLE-Release.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScriptLatencyFixLE-Release
+          path: ScriptLatencyFixLE-Release.zip
