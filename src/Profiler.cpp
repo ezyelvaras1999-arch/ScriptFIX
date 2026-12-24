@@ -157,7 +157,7 @@ bool WriteRelJump(uintptr_t site, uintptr_t target, size_t n) {
     return Write(site, patch, n);
 }
 
-int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol) {
+int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, bool ascending = false) {
     if (!out || maxOut <= 0) return 0;
     const double now = NowSec();
     double elapsed = now - g_profStartSec;
@@ -202,19 +202,27 @@ int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol) {
     }
     ReleaseSRWLockShared(&g_profLock);
 
-    std::sort(tmp, tmp + count, [rolling, sortCol](const Temp& a, const Temp& b) {
+    std::sort(tmp, tmp + count, [rolling, sortCol, ascending](const Temp& a, const Temp& b) {
+        if (sortCol == 6) {
+            const int c = _stricmp(a.name, b.name);
+            return ascending ? (c < 0) : (c > 0);
+        }
+        double va = 0.0, vb = 0.0;
         if (sortCol == 1) {
-            const double avA = rolling ? (a.rSlices > 0 ? a.rMs / a.rSlices : 0.0) : (a.slices > 0 ? a.ms / a.slices : 0.0);
-            const double avB = rolling ? (b.rSlices > 0 ? b.rMs / b.rSlices : 0.0) : (b.slices > 0 ? b.ms / b.slices : 0.0);
-            return avA > avB;
+            va = rolling ? (a.rSlices > 0 ? a.rMs / a.rSlices : 0.0) : (a.slices > 0 ? a.ms / a.slices : 0.0);
+            vb = rolling ? (b.rSlices > 0 ? b.rMs / b.rSlices : 0.0) : (b.slices > 0 ? b.ms / b.slices : 0.0);
+        } else if (sortCol == 2) {
+            va = a.maxUs;
+            vb = b.maxUs;
+        } else if (sortCol == 3 || sortCol == 4) {
+            va = static_cast<double>(rolling ? a.rSlices : a.slices);
+            vb = static_cast<double>(rolling ? b.rSlices : b.slices);
+        } else {
+            va = rolling ? a.rMs : a.ms;
+            vb = rolling ? b.rMs : b.ms;
         }
-        if (sortCol == 2) return a.maxUs > b.maxUs;
-        if (sortCol == 3 || sortCol == 4) {
-            const LONG64 sA = rolling ? a.rSlices : a.slices;
-            const LONG64 sB = rolling ? b.rSlices : b.slices;
-            return sA > sB;
-        }
-        return rolling ? (a.rMs > b.rMs) : (a.ms > b.ms);
+        if (va == vb) return _stricmp(a.name, b.name) < 0;
+        return ascending ? (va < vb) : (va > vb);
     });
 
     const int n = count > maxOut ? maxOut : count;
@@ -293,8 +301,8 @@ void RefreshProfilerSnapshot() {
     g_topScriptCount = GatherScripts(g_topScripts, kMaxTopScripts, false, g_profilerSortByMax ? 2 : 0);
 }
 
-int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol) {
-    return GatherScripts(out, maxOut, rolling, sortCol);
+int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, bool ascending) {
+    return GatherScripts(out, maxOut, rolling, sortCol, ascending);
 }
 
 bool ExportProfilerCsv() {

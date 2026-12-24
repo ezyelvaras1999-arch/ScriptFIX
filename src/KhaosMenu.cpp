@@ -28,9 +28,13 @@ bool g_mouseCaptured = false;
 // Full Real-Time Log & Analyzer state
 int g_fpTab = 0;  // 0=Visao Geral, 1=Papyrus, 2=DLLs & FPS, 3=Log Tempo Real
 bool g_fpRolling = false;
-int g_fpScriptSort = 0;  // 0=Total%, 1=Avg, 2=Max, 3=Calls/s, 4=Slices
+int g_fpScriptSort = 0;  // 0=Total%, 1=Avg, 2=Max, 3=Calls/s, 4=Slices, 5=TotalMs, 6=Name
+bool g_fpScriptAsc = false;
 bool g_fpDllHitch = false;
 bool g_fpDllBlame = true;
+bool g_fpDllModsOnly = true;
+int g_fpDllSort = 4;     // 0=Name, 1=Bucket, 2=Self%, 3=Hitch%, 4=Blame%, 5=Hits
+bool g_fpDllAsc = false;
 int g_fpScroll[4] = {};
 ws::TopScriptInfo g_fpScripts[ws::kMaxAllScripts] = {};
 ws::TopDllInfo g_fpDlls[ws::kMaxAllDlls] = {};
@@ -514,7 +518,7 @@ void RenderFullProfiler(int screenW, int screenH) {
         RenderBucketBars(cx, by + 22.0f, cw, 24.0f, 13.5f);
     } else if (g_fpTab == 1) {
         // --- Tab 1: Papyrus Scripts ---
-        const int count = ws::CopyAllScripts(g_fpScripts, ws::kMaxAllScripts, g_fpRolling, g_fpScriptSort);
+        const int count = ws::CopyAllScripts(g_fpScripts, ws::kMaxAllScripts, g_fpRolling, g_fpScriptSort, g_fpScriptAsc);
 
         // Toolbar
         AddRect(cx, cy, 118.0f, 26.0f, g_fpRolling ? g_colBtn : g_colSwitchOn);
@@ -526,12 +530,12 @@ void RenderFullProfiler(int screenW, int screenH) {
             AddRect(bx, cy, 72.0f, 26.0f, g_fpScriptSort == s ? g_colSwitchOn : g_colBtn);
             AddText(bx + 10.0f, cy + 4.0f, 56.0f, 0xFFFFFFFF, sorts[s], 12.5f);
         }
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d scripts (scroll roda rato)", count);
-        AddText(cx + cw - 210.0f, cy + 5.0f, 206.0f, g_colMuted, buf, 12.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d scripts (clique na coluna)", count);
+        AddText(cx + cw - 220.0f, cy + 5.0f, 216.0f, g_colMuted, buf, 12.0f);
 
-        // Column headers
+        // Column headers (clickable)
         const float hy = cy + 34.0f;
-        AddRect(cx, hy, cw, 22.0f, g_colHeader);
+        AddRect(cx, hy, cw, 24.0f, g_colHeader);
         const float cName = cx + 8.0f;
         const float cTotPct = cx + cw - 418.0f;
         const float cTotMs = cx + cw - 348.0f;
@@ -539,16 +543,29 @@ void RenderFullProfiler(int screenW, int screenH) {
         const float cMax = cx + cw - 196.0f;
         const float cRate = cx + cw - 122.0f;
         const float cSlices = cx + cw - 62.0f;
-        AddText(cName, hy + 3.0f, cw - 436.0f, g_colAccent, "Script", 12.5f);
-        AddText(cTotPct, hy + 3.0f, 64.0f, g_colAccent, g_fpRolling ? "10s %" : "Total %", 12.5f);
-        AddText(cTotMs, hy + 3.0f, 72.0f, g_colAccent, g_fpRolling ? "10s ms" : "Total ms", 12.5f);
-        AddText(cAvg, hy + 3.0f, 68.0f, g_colAccent, "Avg ms", 12.5f);
-        AddText(cMax, hy + 3.0f, 68.0f, g_colAccent, "Max ms", 12.5f);
-        AddText(cRate, hy + 3.0f, 56.0f, g_colAccent, "Calls/s", 12.5f);
-        AddText(cSlices, hy + 3.0f, 56.0f, g_colAccent, "Slices", 12.5f);
+        auto drawSCol = [&](float hx, float hw, int colId, const char* label) {
+            const bool active = (g_fpScriptSort == colId);
+            if (active) AddRect(hx - 4.0f, hy + 21.5f, hw, 2.5f, g_colAccent);
+            char hbuf[40];
+            _snprintf_s(hbuf, sizeof hbuf, _TRUNCATE, active ? (g_fpScriptAsc ? "%s ^" : "%s v") : "%s", label);
+            AddText(hx, hy + 4.0f, hw - 4.0f, active ? 0xFFFFFFFF : g_colAccent, hbuf, 12.0f);
+        };
+        drawSCol(cName, cw - 432.0f, 6, "Script");
+        drawSCol(cTotPct, 66.0f, 0, g_fpRolling ? "10s %" : "Total %");
+        drawSCol(cTotMs, 74.0f, 5, g_fpRolling ? "10s ms" : "Total ms");
+        drawSCol(cAvg, 70.0f, 1, "Avg ms");
+        drawSCol(cMax, 70.0f, 2, "Max ms");
+        drawSCol(cRate, 58.0f, 3, "Calls/s");
+        drawSCol(cSlices, 58.0f, 4, "Slices");
 
-        const float listY = hy + 24.0f;
-        const float rowH = 19.0f;
+        float maxBar = 0.01f;
+        for (int i = 0; i < count; ++i) {
+            const float pv = g_fpRolling ? g_fpScripts[i].rollPct : g_fpScripts[i].sharePct;
+            if (pv > maxBar) maxBar = pv;
+        }
+
+        const float listY = hy + 26.0f;
+        const float rowH = 19.5f;
         const int maxRows = static_cast<int>((ch - (listY - cy)) / rowH);
         int& scr = g_fpScroll[1];
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
@@ -563,84 +580,126 @@ void RenderFullProfiler(int screenW, int screenH) {
             const float ms = g_fpRolling ? ts.rollMs : ts.totalMs;
             const LONG64 sl = g_fpRolling ? ts.rollSlices : ts.slices;
             const bool hot = (ts.maxUs >= 15000.0f) || (pct >= 15.0f);
-            const DWORD rc = hot ? g_colBad : g_colText;
-            AddText(cName, ry + 2.0f, cw - 436.0f, rc, ts.name, 12.5f);
+            const bool warm = !hot && (ts.maxUs >= 5000.0f || pct >= 6.0f);
+            const DWORD rc = hot ? g_colBad : (warm ? 0xFFF2C97D : g_colText);
+            // Subtle proportional heat bar behind name column
+            const float ratio = pct / maxBar;
+            if (ratio > 0.01f) {
+                const float bw = (cw - 12.0f) * (ratio > 1.0f ? 1.0f : ratio);
+                AddRect(cx + 2.0f, ry + 1.0f, bw, rowH - 2.0f, hot ? 0x2AE58A8A : (warm ? 0x24F2C97D : 0x1F5EC4C4));
+            }
+            AddText(cName, ry + 2.5f, cw - 436.0f, rc, ts.name, 12.5f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", pct);
-            AddText(cTotPct, ry + 2.0f, 64.0f, rc, buf, 12.0f);
+            AddText(cTotPct, ry + 2.5f, 64.0f, rc, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%7.1f", ms);
-            AddText(cTotMs, ry + 2.0f, 72.0f, g_colMuted, buf, 12.0f);
+            AddText(cTotMs, ry + 2.5f, 72.0f, g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%6.2f", ts.avgMs);
-            AddText(cAvg, ry + 2.0f, 68.0f, g_colMuted, buf, 12.0f);
+            AddText(cAvg, ry + 2.5f, 68.0f, g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%6.2f", ts.maxUs / 1000.0f);
-            AddText(cMax, ry + 2.0f, 68.0f, ts.maxUs >= 15000.0f ? g_colBad : g_colMuted, buf, 12.0f);
+            AddText(cMax, ry + 2.5f, 68.0f, ts.maxUs >= 15000.0f ? g_colBad : g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f", ts.slicesPerSec);
-            AddText(cRate, ry + 2.0f, 56.0f, g_colMuted, buf, 12.0f);
+            AddText(cRate, ry + 2.5f, 56.0f, g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%lld", sl);
-            AddText(cSlices, ry + 2.0f, 56.0f, g_colMuted, buf, 12.0f);
+            AddText(cSlices, ry + 2.5f, 56.0f, g_colMuted, buf, 12.0f);
         }
     } else if (g_fpTab == 2) {
-        // --- Tab 2: DLLs & FPS ---
-        const int count = ws::CopyAllDlls(g_fpDlls, ws::kMaxAllDlls, g_fpDllHitch, g_fpDllBlame);
+        // --- Tab 2: DLLs & FPS (focused on Mods by default) ---
+        const int count = ws::CopyAllDlls(g_fpDlls, ws::kMaxAllDlls, g_fpDllHitch, g_fpDllBlame,
+                                          g_fpDllModsOnly, g_fpDllSort, g_fpDllAsc);
+        ws::BucketStat bs[ws::kDllBuckets] = {};
+        ws::GetDllBuckets(bs);
 
         // Toolbar
-        AddRect(cx, cy, 114.0f, 26.0f, g_fpDllHitch ? g_colSwitchOff : g_colSwitchOn);
-        AddText(cx + 10.0f, cy + 4.0f, 96.0f, 0xFFFFFFFF, g_fpDllHitch ? "Modo: Hitch" : "Modo: Geral", 13.0f);
+        AddRect(cx, cy, 118.0f, 26.0f, g_fpDllModsOnly ? g_colSwitchOn : g_colBtn);
+        AddText(cx + 10.0f, cy + 4.0f, 102.0f, 0xFFFFFFFF, g_fpDllModsOnly ? "Filtro: So Mods" : "Filtro: Todos", 12.5f);
 
-        AddRect(cx + 122.0f, cy, 114.0f, 26.0f, g_fpDllBlame ? g_colSwitchOn : g_colBtn);
-        AddText(cx + 132.0f, cy + 4.0f, 96.0f, 0xFFFFFFFF, g_fpDllBlame ? "Stack: Blame" : "Stack: Self", 13.0f);
+        AddRect(cx + 126.0f, cy, 104.0f, 26.0f, g_fpDllHitch ? g_colSwitchOff : g_colSwitchOn);
+        AddText(cx + 135.0f, cy + 4.0f, 88.0f, 0xFFFFFFFF, g_fpDllHitch ? "Modo: Hitch" : "Modo: Geral", 12.5f);
 
-        AddText(cx + 248.0f, cy + 5.0f, 70.0f, g_colText, "Hitch ms:", 12.5f);
-        AddRect(cx + 314.0f, cy, 24.0f, 26.0f, g_colBtn);
-        AddText(cx + 322.0f, cy + 3.0f, 16.0f, 0xFFFFFFFF, "-", 15.0f);
+        AddRect(cx + 238.0f, cy, 104.0f, 26.0f, g_fpDllBlame ? g_colSwitchOn : g_colBtn);
+        AddText(cx + 247.0f, cy + 4.0f, 88.0f, 0xFFFFFFFF, g_fpDllBlame ? "Stack: Blame" : "Stack: Self", 12.5f);
+
+        AddText(cx + 354.0f, cy + 5.0f, 64.0f, g_colText, "Hitch:", 12.5f);
+        AddRect(cx + 402.0f, cy, 24.0f, 26.0f, g_colBtn);
+        AddText(cx + 410.0f, cy + 3.0f, 16.0f, 0xFFFFFFFF, "-", 15.0f);
         _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.0fms", ws::g_hitchThresholdMs);
-        AddText(cx + 344.0f, cy + 5.0f, 44.0f, g_colAccent, buf, 13.0f);
-        AddRect(cx + 388.0f, cy, 24.0f, 26.0f, g_colBtn);
-        AddText(cx + 395.0f, cy + 3.0f, 16.0f, 0xFFFFFFFF, "+", 15.0f);
+        AddText(cx + 431.0f, cy + 5.0f, 44.0f, g_colAccent, buf, 12.5f);
+        AddRect(cx + 474.0f, cy, 24.0f, 26.0f, g_colBtn);
+        AddText(cx + 481.0f, cy + 3.0f, 16.0f, 0xFFFFFFFF, "+", 15.0f);
 
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d modulos", count);
-        AddText(cx + cw - 120.0f, cy + 5.0f, 116.0f, g_colMuted, buf, 12.5f);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Mods: %.1f%%  |  %d %s",
+                    g_fpDllHitch ? bs[1].hitchPct : bs[1].sharePct,
+                    count, g_fpDllModsOnly ? "mods" : "modulos");
+        AddText(cx + cw - 208.0f, cy + 5.0f, 204.0f, g_colAccent, buf, 12.0f);
 
         // Compact bucket strip
         RenderBucketBars(cx, cy + 34.0f, cw, 19.0f, 12.0f);
 
         const float hy = cy + 136.0f;
-        AddRect(cx, hy, cw, 22.0f, g_colHeader);
+        AddRect(cx, hy, cw, 24.0f, g_colHeader);
         const float cName = cx + 8.0f;
         const float cBuck = cx + cw - 392.0f;
         const float cAll = cx + cw - 266.0f;
         const float cHitch = cx + cw - 196.0f;
         const float cBlame = cx + cw - 126.0f;
         const float cHits = cx + cw - 58.0f;
-        AddText(cName, hy + 3.0f, cw - 410.0f, g_colAccent, "Modulo / DLL", 12.5f);
-        AddText(cBuck, hy + 3.0f, 120.0f, g_colAccent, "Subsistema", 12.5f);
-        AddText(cAll, hy + 3.0f, 64.0f, g_colAccent, "Geral %", 12.5f);
-        AddText(cHitch, hy + 3.0f, 64.0f, g_colAccent, "Hitch %", 12.5f);
-        AddText(cBlame, hy + 3.0f, 64.0f, g_colAccent, "Blame %", 12.5f);
-        AddText(cHits, hy + 3.0f, 54.0f, g_colAccent, "Hits", 12.5f);
+        auto drawDCol = [&](float hx, float hw, int colId, const char* label) {
+            const bool active = (g_fpDllSort == colId);
+            if (active) AddRect(hx - 4.0f, hy + 21.5f, hw, 2.5f, g_colAccent);
+            char hbuf[40];
+            _snprintf_s(hbuf, sizeof hbuf, _TRUNCATE, active ? (g_fpDllAsc ? "%s ^" : "%s v") : "%s", label);
+            AddText(hx, hy + 4.0f, hw - 4.0f, active ? 0xFFFFFFFF : g_colAccent, hbuf, 12.0f);
+        };
+        drawDCol(cName, cw - 406.0f, 0, g_fpDllModsOnly ? "Mod / SKSE DLL" : "Modulo / DLL");
+        drawDCol(cBuck, 122.0f, 1, "Subsistema");
+        drawDCol(cAll, 66.0f, 2, "Geral %");
+        drawDCol(cHitch, 66.0f, 3, "Hitch %");
+        drawDCol(cBlame, 66.0f, 4, "Blame %");
+        drawDCol(cHits, 56.0f, 5, "Hits");
 
-        const float listY = hy + 24.0f;
-        const float rowH = 19.0f;
+        float maxBar = 0.01f;
+        for (int i = 0; i < count; ++i) {
+            const float pv = g_fpDllHitch ? g_fpDlls[i].hitchPct : (g_fpDllBlame ? g_fpDlls[i].blamePct : g_fpDlls[i].sharePct);
+            if (pv > maxBar) maxBar = pv;
+        }
+
+        const float listY = hy + 26.0f;
+        const float rowH = 19.5f;
         const int maxRows = static_cast<int>((ch - (listY - cy)) / rowH);
         int& scr = g_fpScroll[2];
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
 
+        if (count == 0 && g_fpDllModsOnly) {
+            AddText(cx + 12.0f, listY + 12.0f, cw - 24.0f, g_colMuted,
+                    "Sem amostras de DLLs de mods ainda (jogue ou alterne para 'Filtro: Todos').", 12.5f);
+        }
+
         for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
             const ws::TopDllInfo& td = g_fpDlls[scr + r];
             const float ry = listY + r * rowH;
             if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
-            const bool hot = g_fpDllHitch ? (td.hitchPct >= 15.0f) : (td.sharePct >= 20.0f);
-            AddText(cName, ry + 2.0f, cw - 410.0f, hot ? g_colBad : g_colText, td.name, 12.5f);
-            AddText(cBuck, ry + 2.0f, 120.0f, BucketColor(td.bucket), BucketLabel(td.bucket), 12.0f);
+            const float pct = g_fpDllHitch ? td.hitchPct : (g_fpDllBlame ? td.blamePct : td.sharePct);
+            const bool hot = g_fpDllHitch ? (td.hitchPct >= 15.0f) : (pct >= 12.0f);
+            const bool warm = !hot && (pct >= 4.0f);
+            const DWORD rc = hot ? g_colBad : (warm ? 0xFFF2C97D : g_colText);
+            // Subtle proportional heat bar across row
+            const float ratio = pct / maxBar;
+            if (ratio > 0.01f) {
+                const float bw = (cw - 12.0f) * (ratio > 1.0f ? 1.0f : ratio);
+                AddRect(cx + 2.0f, ry + 1.0f, bw, rowH - 2.0f, hot ? 0x2CE58A8A : (warm ? 0x24F2C97D : 0x205EC4C4));
+            }
+            AddText(cName, ry + 2.5f, cw - 410.0f, rc, td.name, 12.5f);
+            AddText(cBuck, ry + 2.5f, 120.0f, BucketColor(td.bucket), BucketLabel(td.bucket), 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.sharePct);
-            AddText(cAll, ry + 2.0f, 64.0f, g_colMuted, buf, 12.0f);
+            AddText(cAll, ry + 2.5f, 64.0f, g_fpDllSort == 2 ? rc : g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.hitchPct);
-            AddText(cHitch, ry + 2.0f, 64.0f, td.hitchPct >= 15.0f ? g_colBad : g_colMuted, buf, 12.0f);
+            AddText(cHitch, ry + 2.5f, 64.0f, td.hitchPct >= 15.0f ? g_colBad : (g_fpDllSort == 3 ? rc : g_colMuted), buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.blamePct);
-            AddText(cBlame, ry + 2.0f, 64.0f, g_colMuted, buf, 12.0f);
+            AddText(cBlame, ry + 2.5f, 64.0f, g_fpDllSort == 4 ? rc : g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%lld", g_fpDllHitch ? td.hitchHits : (g_fpDllBlame ? td.blameHits : td.hits));
-            AddText(cHits, ry + 2.0f, 54.0f, g_colMuted, buf, 12.0f);
+            AddText(cHits, ry + 2.5f, 54.0f, g_fpDllSort == 5 ? rc : g_colMuted, buf, 12.0f);
         }
     } else {
         // --- Tab 3: Log Tempo Real ---
@@ -789,7 +848,7 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
 
     if (ws::g_hudShowTopDlls && ws::g_dllProfilerInstalled) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
-                ws::g_dllProfilerOn ? "Top DLLs (CPU Main):" : "DLL Profiler desligado", 12.0f * s);
+                ws::g_dllProfilerOn ? "Top Mods (DLL CPU):" : "DLL Profiler desligado", 12.0f * s);
         sy += 16.0f * s;
         int maxD = ws::g_hudTopDllsCount;
         if (maxD < 2) maxD = 2;
@@ -800,9 +859,14 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
         } else {
             for (int i = 0; i < nd; ++i) {
                 const ws::TopDllInfo& td = ws::g_topDlls[i];
-                AddText(fx + 10.0f * s, sy, fw - 80.0f * s, g_colText, td.name, 11.5f * s);
-                _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.1f%%", td.sharePct);
-                AddText(fx + fw - 70.0f * s, sy, 62.0f * s, td.sharePct >= 25.0f ? g_colBad : g_colMuted, buf, 11.5f * s);
+                const float dp = td.blamePct;
+                if (dp > 0.2f) {
+                    const float bw = (fw - 20.0f * s) * (dp > 40.0f ? 1.0f : dp / 40.0f);
+                    AddRect(fx + 10.0f * s, sy, bw, 13.5f * s, dp >= 15.0f ? 0x2CE58A8A : 0x225EC4C4);
+                }
+                AddText(fx + 10.0f * s, sy, fw - 80.0f * s, dp >= 15.0f ? g_colBad : g_colText, td.name, 11.5f * s);
+                _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.1f%%", dp);
+                AddText(fx + fw - 70.0f * s, sy, 62.0f * s, dp >= 15.0f ? g_colBad : g_colMuted, buf, 11.5f * s);
                 sy += 14.5f * s;
             }
         }
@@ -1216,23 +1280,61 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         }
         const int cx = fx + pad;
         const int cy = tabY + tabH + 12;
-        if (g_fpTab == 1 && my >= cy && my <= cy + 28) {
-            if (mx >= cx && mx <= cx + 118) g_fpRolling = !g_fpRolling;
-            else {
-                for (int s = 0; s < 5; ++s) {
-                    const int bx = cx + 130 + s * 78;
-                    if (mx >= bx && mx <= bx + 72) { g_fpScriptSort = s; g_fpScroll[1] = 0; break; }
+        const int cw = fw - pad * 2;
+        if (g_fpTab == 1) {
+            if (my >= cy && my <= cy + 28) {
+                if (mx >= cx && mx <= cx + 118) { g_fpRolling = !g_fpRolling; g_fpScroll[1] = 0; }
+                else {
+                    for (int s = 0; s < 5; ++s) {
+                        const int bx = cx + 130 + s * 78;
+                        if (mx >= bx && mx <= bx + 72) {
+                            if (g_fpScriptSort == s) g_fpScriptAsc = !g_fpScriptAsc;
+                            else { g_fpScriptSort = s; g_fpScriptAsc = false; }
+                            g_fpScroll[1] = 0;
+                            break;
+                        }
+                    }
+                }
+            } else if (my >= cy + 34 && my <= cy + 58) {
+                int col = -1;
+                if (mx < cx + cw - 422) col = 6;       // Script
+                else if (mx < cx + cw - 352) col = 0;  // Total %
+                else if (mx < cx + cw - 274) col = 5;  // Total ms
+                else if (mx < cx + cw - 200) col = 1;  // Avg ms
+                else if (mx < cx + cw - 126) col = 2;  // Max ms
+                else if (mx < cx + cw - 66) col = 3;   // Calls/s
+                else col = 4;                          // Slices
+                if (col >= 0) {
+                    if (g_fpScriptSort == col) g_fpScriptAsc = !g_fpScriptAsc;
+                    else { g_fpScriptSort = col; g_fpScriptAsc = (col == 6); }
+                    g_fpScroll[1] = 0;
                 }
             }
-        } else if (g_fpTab == 2 && my >= cy && my <= cy + 28) {
-            if (mx >= cx && mx <= cx + 114) { g_fpDllHitch = !g_fpDllHitch; g_fpScroll[2] = 0; }
-            else if (mx >= cx + 122 && mx <= cx + 236) { g_fpDllBlame = !g_fpDllBlame; g_fpScroll[2] = 0; }
-            else if (mx >= cx + 314 && mx <= cx + 338) {
-                float v = ws::g_hitchThresholdMs - 5.0f;
-                ws::g_hitchThresholdMs = v < 10.0f ? 10.0f : v;
-            } else if (mx >= cx + 388 && mx <= cx + 412) {
-                float v = ws::g_hitchThresholdMs + 5.0f;
-                ws::g_hitchThresholdMs = v > 100.0f ? 100.0f : v;
+        } else if (g_fpTab == 2) {
+            if (my >= cy && my <= cy + 28) {
+                if (mx >= cx && mx <= cx + 118) { g_fpDllModsOnly = !g_fpDllModsOnly; g_fpScroll[2] = 0; }
+                else if (mx >= cx + 126 && mx <= cx + 230) { g_fpDllHitch = !g_fpDllHitch; g_fpScroll[2] = 0; }
+                else if (mx >= cx + 238 && mx <= cx + 342) { g_fpDllBlame = !g_fpDllBlame; g_fpScroll[2] = 0; }
+                else if (mx >= cx + 402 && mx <= cx + 426) {
+                    float v = ws::g_hitchThresholdMs - 5.0f;
+                    ws::g_hitchThresholdMs = v < 10.0f ? 10.0f : v;
+                } else if (mx >= cx + 474 && mx <= cx + 498) {
+                    float v = ws::g_hitchThresholdMs + 5.0f;
+                    ws::g_hitchThresholdMs = v > 100.0f ? 100.0f : v;
+                }
+            } else if (my >= cy + 136 && my <= cy + 160) {
+                int col = -1;
+                if (mx < cx + cw - 396) col = 0;       // Modulo / DLL
+                else if (mx < cx + cw - 270) col = 1;  // Subsistema
+                else if (mx < cx + cw - 200) col = 2;  // Geral %
+                else if (mx < cx + cw - 130) col = 3;  // Hitch %
+                else if (mx < cx + cw - 62) col = 4;   // Blame %
+                else col = 5;                          // Hits
+                if (col >= 0) {
+                    if (g_fpDllSort == col) g_fpDllAsc = !g_fpDllAsc;
+                    else { g_fpDllSort = col; g_fpDllAsc = (col == 0 || col == 1); }
+                    g_fpScroll[2] = 0;
+                }
             }
         } else if (g_fpTab == 3 && my >= cy && my <= cy + 28) {
             if (mx >= cx && mx <= cx + 108) ws::g_logPaused = !ws::g_logPaused;

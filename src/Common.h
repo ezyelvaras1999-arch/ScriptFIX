@@ -193,7 +193,7 @@ struct TopScriptInfo {
 void InstallProfiler();
 void ResetProfiler();
 void RefreshProfilerSnapshot();
-int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol);  // sortCol: 0=Total%, 1=Avg, 2=Max, 3=Calls/s, 4=Slices
+int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, bool ascending = false);  // sortCol: 0=Total%, 1=Avg, 2=Max, 3=Calls/s, 4=Slices, 5=TotalMs, 6=Name
 bool ExportProfilerCsv();
 
 inline bool g_profilerInstalled = false;
@@ -233,7 +233,7 @@ void NotifyDllProfilerMainThread();
 void NotifyMainThreadHeartbeat();
 void ResetDllProfiler();
 void RefreshDllProfilerSnapshot();
-int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame);
+int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame, bool modsOnly = false, int sortCol = -1, bool ascending = false);  // sortCol: 0=Name, 1=Bucket, 2=Self%, 3=Hitch%, 4=Blame%, 5=Hits
 void GetDllBuckets(BucketStat out[kDllBuckets]);
 
 inline bool g_dllProfilerInstalled = false;

@@ -137,13 +137,13 @@ int __fastcall NativeCall(uintptr_t fn, uintptr_t /*edx*/, uintptr_t* stack, voi
 
     if ((guard & kHigh) && HasAddr(aReadLock) && HasAddr(aHighLock)) ThisCall<void>(Addr(aReadLock), Addr(aHighLock));
     if (registry) Lock(registry + 0x08);
-    if (procLists) { Lock(procLists + 0x80); Lock(procLists + 0x90); }
+    if (procLists) { Lock(procLists + 0x90); Lock(procLists + 0xA4); }
     if (extraLock && HasAddr(aReadLock)) ThisCall<void>(Addr(aReadLock), extraLock);
 
     const int result = ThisCall<int>(gameCall, fn, stack, logger, vm, tasklet);
 
     if (extraLock && HasAddr(aReadUnlock)) ThisCall<void>(Addr(aReadUnlock), extraLock);
-    if (procLists) { Unlock(procLists + 0x90); Unlock(procLists + 0x80); }
+    if (procLists) { Unlock(procLists + 0xA4); Unlock(procLists + 0x90); }
     if (registry) Unlock(registry + 0x08);
     if ((guard & kHigh) && HasAddr(aReadUnlock) && HasAddr(aHighLock)) ThisCall<void>(Addr(aReadUnlock), Addr(aHighLock));
     if (ownLock) {

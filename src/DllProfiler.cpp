@@ -73,19 +73,51 @@ bool StartsWithI(const char* s, const char* prefix) {
     return true;
 }
 
-uint8_t ClassifyModule(const char* name) {
+bool ContainsI(const char* s, const char* sub) {
+    if (!s || !sub || !*sub) return false;
+    for (const char* p = s; *p; ++p) {
+        const char* a = p;
+        const char* b = sub;
+        while (*a && *b) {
+            char ca = *a, cb = *b;
+            if (ca >= 'A' && ca <= 'Z') ca += 32;
+            if (cb >= 'A' && cb <= 'Z') cb += 32;
+            if (ca != cb) break;
+            ++a;
+            ++b;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+uint8_t ClassifyModule(const char* name, const char* fullPath) {
     if (StartsWithI(name, "tesv.exe") || StartsWithI(name, "skyrim")) return 0;  // TESV Engine
-    if (StartsWithI(name, "d3d9") || StartsWithI(name, "d3dx9") || StartsWithI(name, "dxgi") ||
+    if (StartsWithI(name, "d3d9") || StartsWithI(name, "d3dx9") || StartsWithI(name, "d3dcompiler") ||
+        StartsWithI(name, "dxgi") || StartsWithI(name, "dxcore") ||
         StartsWithI(name, "enb") || StartsWithI(name, "reshade") || StartsWithI(name, "sweetfx"))
         return 2;  // Render / D3D9 / ENB
     if (StartsWithI(name, "nvd3dum") || StartsWithI(name, "nvapi") || StartsWithI(name, "nvwgf2um") ||
         StartsWithI(name, "atidxx") || StartsWithI(name, "aticfx") || StartsWithI(name, "atiumd") ||
-        StartsWithI(name, "igdum") || StartsWithI(name, "igd10"))
+        StartsWithI(name, "igdum") || StartsWithI(name, "igd10") || StartsWithI(name, "opengl32"))
         return 3;  // Driver GPU
+    if (fullPath && (ContainsI(fullPath, "\\skse\\plugins\\") || ContainsI(fullPath, "/skse/plugins/")))
+        return 1;  // SKSE / Mods (guaranteed plugin path)
     if (StartsWithI(name, "ntdll") || StartsWithI(name, "kernel32") || StartsWithI(name, "kernelbase") ||
         StartsWithI(name, "win32u") || StartsWithI(name, "user32") || StartsWithI(name, "gdi32") ||
         StartsWithI(name, "ucrtbase") || StartsWithI(name, "msvcrt") || StartsWithI(name, "msvcp") ||
-        StartsWithI(name, "vcruntime") || StartsWithI(name, "combase") || StartsWithI(name, "ole32"))
+        StartsWithI(name, "msvcr") || StartsWithI(name, "vcruntime") || StartsWithI(name, "combase") ||
+        StartsWithI(name, "ole32") || StartsWithI(name, "oleaut32") || StartsWithI(name, "advapi32") ||
+        StartsWithI(name, "shell32") || StartsWithI(name, "shlwapi") || StartsWithI(name, "rpcrt4") ||
+        StartsWithI(name, "sechost") || StartsWithI(name, "bcrypt") || StartsWithI(name, "crypt32") ||
+        StartsWithI(name, "ws2_32") || StartsWithI(name, "winmm") || StartsWithI(name, "dsound") ||
+        StartsWithI(name, "xaudio") || StartsWithI(name, "x3daudio") || StartsWithI(name, "dinput") ||
+        StartsWithI(name, "xinput") || StartsWithI(name, "imm32") || StartsWithI(name, "msctf") ||
+        StartsWithI(name, "dbghelp") || StartsWithI(name, "version") || StartsWithI(name, "setupapi") ||
+        StartsWithI(name, "cfgmgr32") || StartsWithI(name, "psapi") || StartsWithI(name, "powrprof") ||
+        StartsWithI(name, "steam_api") || StartsWithI(name, "binkw32") || StartsWithI(name, "api-ms-") ||
+        StartsWithI(name, "ext-ms-") || StartsWithI(name, "wow64") || StartsWithI(name, "mmdevapi") ||
+        StartsWithI(name, "audioses") || StartsWithI(name, "avrt") || StartsWithI(name, "hid"))
         return 4;  // Wait / Kernel / System
     return 1;      // SKSE / Mods
 }
@@ -104,7 +136,7 @@ void RefreshModuleMap() {
             tmp[count].base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
             tmp[count].end = tmp[count].base + static_cast<uintptr_t>(me.modBaseSize);
             strncpy_s(tmp[count].name, sizeof tmp[count].name, me.szModule, _TRUNCATE);
-            tmp[count].bucket = ClassifyModule(tmp[count].name);
+            tmp[count].bucket = ClassifyModule(tmp[count].name, me.szExePath);
             ++count;
         } while (Module32Next(snap, &me));
     }
@@ -468,7 +500,7 @@ void ResetDllProfiler() {
     ReleaseSRWLockExclusive(&g_frameLock);
 }
 
-int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame) {
+int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame, bool modsOnly, int sortCol, bool ascending) {
     if (!out || maxOut <= 0) return 0;
     struct Temp {
         char name[48];
@@ -487,8 +519,10 @@ int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame) {
     for (int i = 0; i < kMaxDllEntries; ++i) {
         const DllEntry& e = g_dllEntries[i];
         if (e.name[0] == 0) continue;
+        if (modsOnly && e.bucket != 1) continue;
         const LONG64 h = hitchOnly ? (useBlame ? e.blameHitchHits : e.hitchHits) : (useBlame ? e.blameHits : e.hits);
-        if (h <= 0) continue;
+        if (h <= 0 && !modsOnly) continue;
+        if (modsOnly && (e.hits + e.blameHits + e.hitchHits + e.blameHitchHits) <= 0) continue;
         Temp& t = tmp[count++];
         strncpy_s(t.name, sizeof t.name, e.name, _TRUNCATE);
         t.bucket = e.bucket;
@@ -499,10 +533,29 @@ int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame) {
     }
     ReleaseSRWLockShared(&g_dllLock);
 
-    std::sort(tmp, tmp + count, [hitchOnly, useBlame](const Temp& a, const Temp& b) {
-        const LONG64 va = hitchOnly ? (useBlame ? a.blameHitchHits : a.hitchHits) : (useBlame ? a.blameHits : a.hits);
-        const LONG64 vb = hitchOnly ? (useBlame ? b.blameHitchHits : b.hitchHits) : (useBlame ? b.blameHits : b.hits);
-        return va > vb;
+    std::sort(tmp, tmp + count, [hitchOnly, useBlame, sortCol, ascending](const Temp& a, const Temp& b) {
+        if (sortCol == 0) {
+            const int c = _stricmp(a.name, b.name);
+            return ascending ? (c < 0) : (c > 0);
+        }
+        if (sortCol == 1) {
+            if (a.bucket != b.bucket) return ascending ? (a.bucket < b.bucket) : (a.bucket > b.bucket);
+            return _stricmp(a.name, b.name) < 0;
+        }
+        LONG64 va = 0, vb = 0;
+        if (sortCol == 2) {
+            va = a.hits; vb = b.hits;
+        } else if (sortCol == 3) {
+            va = (hitchOnly && useBlame) ? a.blameHitchHits : a.hitchHits;
+            vb = (hitchOnly && useBlame) ? b.blameHitchHits : b.hitchHits;
+        } else if (sortCol == 4) {
+            va = a.blameHits; vb = b.blameHits;
+        } else {
+            va = hitchOnly ? (useBlame ? a.blameHitchHits : a.hitchHits) : (useBlame ? a.blameHits : a.hits);
+            vb = hitchOnly ? (useBlame ? b.blameHitchHits : b.hitchHits) : (useBlame ? b.blameHits : b.hits);
+        }
+        if (va == vb) return _stricmp(a.name, b.name) < 0;
+        return ascending ? (va < vb) : (va > vb);
     });
 
     const int n = count > maxOut ? maxOut : count;
@@ -551,7 +604,7 @@ void RefreshDllProfilerSnapshot() {
     const DWORD now = GetTickCount();
     if ((now - g_lastSnapMs) < 500) return;
     g_lastSnapMs = now;
-    g_topDllCount = CopyAllDlls(g_topDlls, kMaxTopDlls, false, true);
+    g_topDllCount = CopyAllDlls(g_topDlls, kMaxTopDlls, false, true, true);
 }
 
 }  // namespace ws
