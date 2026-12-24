@@ -50,6 +50,8 @@ DWORD g_lastCalmCheckMs = 0;
 using NtQueryInformationThreadFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 NtQueryInformationThreadFn g_ntQueryThread = nullptr;
 
+int LookupModuleIdxLocked(uintptr_t addr);
+
 void UpdateCalmWorkerThreads() {
     if (!g_ntQueryThread) {
         if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
