@@ -596,7 +596,13 @@ void RenderFullProfiler(int screenW, int screenH) {
                 const float bw = (cw - 12.0f) * (ratio > 1.0f ? 1.0f : ratio);
                 AddRect(cx + 2.0f, ry + 1.0f, bw, rowH - 2.0f, hot ? 0x2AE58A8A : (warm ? 0x24F2C97D : 0x1F5EC4C4));
             }
-            AddText(cName, ry + 2.5f, cw - 436.0f, rc, ts.name, 12.5f);
+            if (ts.calm) {
+                char cbuf[80];
+                _snprintf_s(cbuf, sizeof cbuf, _TRUNCATE, "[CALM] %s", ts.name);
+                AddText(cName, ry + 2.5f, cw - 436.0f, g_colAccent, cbuf, 12.5f);
+            } else {
+                AddText(cName, ry + 2.5f, cw - 436.0f, rc, ts.name, 12.5f);
+            }
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", pct);
             AddText(cTotPct, ry + 2.5f, 64.0f, rc, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%7.1f", ms);
@@ -698,7 +704,13 @@ void RenderFullProfiler(int screenW, int screenH) {
                 const float bw = (cw - 12.0f) * (ratio > 1.0f ? 1.0f : ratio);
                 AddRect(cx + 2.0f, ry + 1.0f, bw, rowH - 2.0f, hot ? 0x2CE58A8A : (warm ? 0x24F2C97D : 0x205EC4C4));
             }
-            AddText(cName, ry + 2.5f, cw - 410.0f, rc, td.name, 12.5f);
+            if (td.calm) {
+                char cbuf[64];
+                _snprintf_s(cbuf, sizeof cbuf, _TRUNCATE, "[CALM] %s", td.name);
+                AddText(cName, ry + 2.5f, cw - 410.0f, g_colAccent, cbuf, 12.5f);
+            } else {
+                AddText(cName, ry + 2.5f, cw - 410.0f, rc, td.name, 12.5f);
+            }
             AddText(cBuck, ry + 2.5f, 120.0f, BucketColor(td.bucket), BucketLabel(td.bucket), 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.sharePct);
             AddText(cAll, ry + 2.5f, 64.0f, g_fpDllSort == 2 ? rc : g_colMuted, buf, 12.0f);
@@ -803,13 +815,13 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
 
     const bool fastActive = ws::g_fastOn && !ws::g_paused;
     _snprintf_s(buf, sizeof buf, _TRUNCATE, Tr("Near:%ld Cbt:%ld | Fast:%s", "Perto:%ld Cbt:%ld | Fast:%s", "Cerca:%ld Cbt:%ld | Fast:%s"),
-                ws::g_crowdActors, ws::g_crowdCombatActors, fastActive ? "ON" : "FILA");
+                ws::g_crowdActors, ws::g_crowdCombatActors, fastActive ? "ON" : Tr("QUEUE", "FILA", "COLA"));
     AddText(fx + 10.0f * s, fy + 27.0f * s, fw - 20.0f * s,
             fastActive ? g_colGood : g_colWarn, buf, 12.5f * s);
 
     const LONG q = ws::g_lastMsgWaiting;
     const DWORD qCol = q > 10 ? g_colBad : (q == 0 ? g_colGood : g_colAccent);
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Fila Papyrus: %ld msg(s)", q);
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, Tr("Papyrus Queue: %ld msg(s)", "Fila Papyrus: %ld msg(s)", "Cola Papyrus: %ld msg(s)"), q);
     AddText(fx + 10.0f * s, fy + 46.0f * s, fw - 20.0f * s, qCol, buf, 13.5f * s);
 
     _snprintf_s(buf, sizeof buf, _TRUNCATE, "Roll: %lld (+%.0f/s) | Adapt: %lld | Pac: %lld",
@@ -833,15 +845,15 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     float sy = gy + gh + 7.0f * s;
     if (ws::g_hudShowTopScripts && ws::g_profilerInstalled) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
-                !ws::g_profilerOn ? "Profiler desligado"
-                : (ws::g_profilerSortByMax ? "Top Scripts (Pico max ms):" : "Top Scripts (Total %):"), 12.0f * s);
+                !ws::g_profilerOn ? Tr("Profiler off", "Profiler desligado", "Profiler apagado")
+                : (ws::g_profilerSortByMax ? Tr("Top Scripts (Peak ms):", "Top Scripts (Pico max ms):", "Top Scripts (Pico ms):") : Tr("Top Scripts (Total %):", "Top Scripts (Total %):", "Top Scripts (Total %):")), 12.0f * s);
         sy += 16.0f * s;
         int maxS = ws::g_hudTopScriptsCount;
         if (maxS < 3) maxS = 3;
         if (maxS > ws::kMaxTopScripts) maxS = ws::kMaxTopScripts;
         const int n = ws::g_topScriptCount > maxS ? maxS : static_cast<int>(ws::g_topScriptCount);
         if (n == 0) {
-            AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colMuted, "A aguardar execucao...", 11.5f * s);
+            AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colMuted, Tr("Waiting for scripts...", "A aguardar execucao...", "Esperando scripts..."), 11.5f * s);
             sy += 15.0f * s;
         } else {
             for (int i = 0; i < n; ++i) {
@@ -868,7 +880,7 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
         if (maxD > ws::kMaxTopDlls) maxD = ws::kMaxTopDlls;
         const int nd = ws::g_topDllCount > maxD ? maxD : static_cast<int>(ws::g_topDllCount);
         if (nd == 0) {
-            AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colMuted, "A recolher amostras...", 11.5f * s);
+            AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colMuted, Tr("Collecting samples...", "A recolher amostras...", "Recogiendo muestras..."), 11.5f * s);
         } else {
             for (int i = 0; i < nd; ++i) {
                 const ws::TopDllInfo& td = ws::g_topDlls[i];
@@ -1313,6 +1325,12 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                     else { g_fpScriptSort = col; g_fpScriptAsc = (col == 6); }
                     g_fpScroll[1] = 0;
                 }
+            } else if (my >= cy + 60 && my <= fy + fh - 32) {
+                const int rowIdx = g_fpScroll[1] + static_cast<int>((my - (cy + 60)) / 19.5f);
+                const int count = ws::CopyAllScripts(g_fpScripts, ws::kMaxAllScripts, g_fpRolling, g_fpScriptSort, g_fpScriptAsc);
+                if (rowIdx >= 0 && rowIdx < count) {
+                    ws::ToggleCalmScript(g_fpScripts[rowIdx].name);
+                }
             }
         } else if (g_fpTab == 2) {
             if (my >= cy && my <= cy + 28) {
@@ -1338,6 +1356,13 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                     if (g_fpDllSort == col) g_fpDllAsc = !g_fpDllAsc;
                     else { g_fpDllSort = col; g_fpDllAsc = (col == 0 || col == 1); }
                     g_fpScroll[2] = 0;
+                }
+            } else if (my >= cy + 162 && my <= fy + fh - 32) {
+                const int rowIdx = g_fpScroll[2] + static_cast<int>((my - (cy + 162)) / 19.5f);
+                const int count = ws::CopyAllDlls(g_fpDlls, ws::kMaxAllDlls, g_fpDllHitch, g_fpDllBlame,
+                                                  g_fpDllModsOnly, g_fpDllSort, g_fpDllAsc);
+                if (rowIdx >= 0 && rowIdx < count) {
+                    ws::ToggleCalmDll(g_fpDlls[rowIdx].name);
                 }
             }
         } else if (g_fpTab == 3 && my >= cy && my <= cy + 28) {

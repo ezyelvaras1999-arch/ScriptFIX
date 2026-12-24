@@ -26,6 +26,7 @@ struct DllEntry {
     LONG64 blameHits;
     LONG64 hitchHits;
     LONG64 blameHitchHits;
+    bool calm;
 };
 
 ModRange g_mods[kMaxModules] = {};
@@ -44,6 +45,71 @@ LONG64 g_totalBlameHits = 0;
 LONG64 g_totalHitchHits = 0;
 LONG64 g_totalBlameHitchHits = 0;
 DWORD g_lastSnapMs = 0;
+DWORD g_lastCalmCheckMs = 0;
+
+using NtQueryInformationThreadFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+NtQueryInformationThreadFn g_ntQueryThread = nullptr;
+
+void UpdateCalmWorkerThreads() {
+    if (!g_ntQueryThread) {
+        if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
+            g_ntQueryThread = reinterpret_cast<NtQueryInformationThreadFn>(
+                GetProcAddress(ntdll, "NtQueryInformationThread"));
+        }
+        if (!g_ntQueryThread) return;
+    }
+
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD selfTid = GetCurrentThreadId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+
+    LONG calmed = 0;
+    THREADENTRY32 te = {};
+    te.dwSize = sizeof(te);
+    if (Thread32First(snap, &te)) {
+        do {
+            if (te.th32OwnerProcessID != pid) continue;
+            if (te.th32ThreadID == g_mainTid || te.th32ThreadID == selfTid) continue;
+
+            HANDLE th = OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, FALSE, te.th32ThreadID);
+            if (!th) continue;
+
+            uintptr_t startAddr = 0;
+            LONG status = g_ntQueryThread(th, 9 /*ThreadQuerySetWin32StartAddress*/, &startAddr, sizeof(startAddr), nullptr);
+            if (status == 0 && startAddr != 0) {
+                char modName[48] = "";
+                bool isCalmMod = false;
+                AcquireSRWLockShared(&g_dllLock);
+                const int mi = LookupModuleIdxLocked(startAddr);
+                if (mi >= 0 && g_mods[mi].bucket == 1) {
+                    strncpy_s(modName, sizeof modName, g_mods[mi].name, _TRUNCATE);
+                    for (int i = 0; i < kMaxDllEntries; ++i) {
+                        if (g_dllEntries[i].name[0] && _stricmp(g_dllEntries[i].name, modName) == 0) {
+                            isCalmMod = g_dllEntries[i].calm;
+                            break;
+                        }
+                    }
+                }
+                ReleaseSRWLockShared(&g_dllLock);
+
+                if (modName[0] != 0) {
+                    const int curPrio = GetThreadPriority(th);
+                    if (g_calmModeOn && isCalmMod) {
+                        if (curPrio > THREAD_PRIORITY_BELOW_NORMAL)
+                            SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+                        ++calmed;
+                    } else if (!isCalmMod && curPrio == THREAD_PRIORITY_BELOW_NORMAL) {
+                        SetThreadPriority(th, THREAD_PRIORITY_NORMAL);
+                    }
+                }
+            }
+            CloseHandle(th);
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    g_calmThreadsCount = calmed;
+}
 
 // Frame timeline ring
 SRWLOCK g_frameLock = SRWLOCK_INIT;
@@ -255,6 +321,10 @@ DWORD WINAPI SamplerLoop(void*) {
         if (!g_dllProfilerOn) continue;
 
         if (g_modCount == 0 || (now - g_lastModRefresh) > 5000) RefreshModuleMap();
+        if ((now - g_lastCalmCheckMs) > 2500) {
+            g_lastCalmCheckMs = now;
+            UpdateCalmWorkerThreads();
+        }
 
         const bool isHitch = g_lastFrameMs >= g_hitchThresholdMs;
 
@@ -506,6 +576,7 @@ int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame, bool
         char name[48];
         uint8_t bucket;
         LONG64 hits, blameHits, hitchHits, blameHitchHits;
+        bool calm;
     };
     Temp tmp[kMaxDllEntries];
     int count = 0;
@@ -530,6 +601,7 @@ int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame, bool
         t.blameHits = e.blameHits;
         t.hitchHits = e.hitchHits;
         t.blameHitchHits = e.blameHitchHits;
+        t.calm = e.calm;
     }
     ReleaseSRWLockShared(&g_dllLock);
 
@@ -570,6 +642,7 @@ int CopyAllDlls(TopDllInfo* out, int maxOut, bool hitchOnly, bool useBlame, bool
         d.hitchHits = hitchOnly && useBlame ? tmp[i].blameHitchHits : tmp[i].hitchHits;
         const LONG64 hDen = hitchOnly && useBlame ? totBH : totH;
         d.hitchPct = hDen > 0 ? static_cast<float>(100.0 * d.hitchHits / hDen) : 0.0f;
+        d.calm = tmp[i].calm;
     }
     return n;
 }
@@ -605,6 +678,23 @@ void RefreshDllProfilerSnapshot() {
     if ((now - g_lastSnapMs) < 500) return;
     g_lastSnapMs = now;
     g_topDllCount = CopyAllDlls(g_topDlls, kMaxTopDlls, false, true, true);
+}
+
+bool ToggleCalmDll(const char* name) {
+    if (!name || !name[0]) return false;
+    bool newState = false;
+    AcquireSRWLockExclusive(&g_dllLock);
+    for (int i = 0; i < kMaxDllEntries; ++i) {
+        if (g_dllEntries[i].name[0] && _stricmp(g_dllEntries[i].name, name) == 0) {
+            g_dllEntries[i].calm = !g_dllEntries[i].calm;
+            newState = g_dllEntries[i].calm;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_dllLock);
+    UpdateCalmWorkerThreads();
+    Line("CalmMode DLL '%s' -> %s (workerThreadsCalmed=%ld)", name, newState ? "CALM" : "NORMAL", g_calmThreadsCount);
+    return newState;
 }
 
 }  // namespace ws

@@ -22,6 +22,7 @@ struct ScriptEntry {
     LONGLONG rollTicks[kRollBuckets];
     LONG64 rollSlices[kRollBuckets];
     DWORD rollSec[kRollBuckets];
+    bool calm;
 };
 
 ScriptEntry g_entries[kMaxScripts] = {};
@@ -75,7 +76,7 @@ bool ReadScriptName(uintptr_t tasklet, char* out, size_t outCap) {
     }
 }
 
-void RecordSample(const char* name, LONGLONG deltaTicks) {
+bool RecordSample(const char* name, LONGLONG deltaTicks) {
     const uint32_t h = HashStr(name);
     const uint32_t mask = kMaxScripts - 1;
     const DWORD curSec = GetTickCount() / 1000u;
@@ -95,6 +96,7 @@ void RecordSample(const char* name, LONGLONG deltaTicks) {
             memset(e.rollTicks, 0, sizeof e.rollTicks);
             memset(e.rollSlices, 0, sizeof e.rollSlices);
             memset(e.rollSec, 0, sizeof e.rollSec);
+            e.calm = false;
             break;
         }
         if (e.hash == h && _stricmp(e.name, name) == 0) {
@@ -126,6 +128,7 @@ void RecordSample(const char* name, LONGLONG deltaTicks) {
             PushLogEvent(lkScript, ms, "%s (%.1f ms)", name, ms);
         }
     }
+    return slot >= 0 && g_entries[slot].calm;
 }
 
 void __fastcall HookedTaskletProcess(uintptr_t tasklet, uintptr_t /*edx*/) {
@@ -143,7 +146,13 @@ void __fastcall HookedTaskletProcess(uintptr_t tasklet, uintptr_t /*edx*/) {
 
     if (hasName) {
         const LONGLONG dt = t1.QuadPart - t0.QuadPart;
-        if (dt >= 0) RecordSample(name, dt);
+        if (dt >= 0) {
+            const bool isCalm = RecordSample(name, dt);
+            if (isCalm && g_calmModeOn) {
+                const double ms = static_cast<double>(dt) * g_msPerTickProf;
+                if (ms >= 2.0) SwitchToThread();
+            }
+        }
     }
 }
 
@@ -171,6 +180,7 @@ int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, boo
         double maxUs;
         LONG64 rSlices;
         double rMs;
+        bool calm;
     };
     Temp tmp[kMaxScripts];
     int count = 0;
@@ -197,6 +207,7 @@ int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, boo
         t.maxUs = static_cast<double>(e.maxTicks) * g_msPerTickProf * 1000.0;
         t.rSlices = rSlices;
         t.rMs = static_cast<double>(rTicks) * g_msPerTickProf;
+        t.calm = e.calm;
         totalMs += t.ms;
         totalRollMs += t.rMs;
     }
@@ -238,6 +249,7 @@ int GatherScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, boo
         dst.rollSlices = tmp[i].rSlices;
         dst.rollMs = static_cast<float>(tmp[i].rMs);
         dst.rollPct = totalRollMs > 0.001 ? static_cast<float>((tmp[i].rMs / totalRollMs) * 100.0) : 0.0f;
+        dst.calm = tmp[i].calm;
     }
     return n;
 }
@@ -303,6 +315,22 @@ void RefreshProfilerSnapshot() {
 
 int CopyAllScripts(TopScriptInfo* out, int maxOut, bool rolling, int sortCol, bool ascending) {
     return GatherScripts(out, maxOut, rolling, sortCol, ascending);
+}
+
+bool ToggleCalmScript(const char* name) {
+    if (!name || !name[0]) return false;
+    bool newState = false;
+    AcquireSRWLockExclusive(&g_profLock);
+    for (int i = 0; i < kMaxScripts; ++i) {
+        if (g_entries[i].hash != 0 && _stricmp(g_entries[i].name, name) == 0) {
+            g_entries[i].calm = !g_entries[i].calm;
+            newState = g_entries[i].calm;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_profLock);
+    Line("CalmMode script '%s' -> %s", name, newState ? "CALM" : "NORMAL");
+    return newState;
 }
 
 bool ExportProfilerCsv() {

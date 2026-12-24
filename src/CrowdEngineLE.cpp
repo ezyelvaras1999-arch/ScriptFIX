@@ -312,7 +312,7 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
 
         // FPS-first decoupling: keep MED baseline optimizations always active when CrowdAlwaysOptimize=1
         // (even in cities with no combat or low nearby count), escalating to MASS in heavy fights.
-        const int optTier = g_crowdAlwaysOptimize ? (g_crowdTier >= 2 ? 2 : 1) : static_cast<int>(g_crowdTier);
+        const int optTier = g_crowdAlwaysOptimize ? 2 : static_cast<int>(g_crowdTier);
         UpdateFaceLimit(optTier);
         UpdateFarPhysics(optTier >= 1);
         UpdateAIBudget(optTier);
