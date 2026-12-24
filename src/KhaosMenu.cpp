@@ -19,7 +19,15 @@ CRITICAL_SECTION g_uiCs;
 volatile LONG g_uiCsState = 0;
 
 int g_width = 0, g_height = 0;
-int g_panelX = 0, g_panelY = 0, g_panelW = 650, g_panelH = 762;
+int g_panelX = 0, g_panelY = 0, g_panelW = 650, g_panelH = 736;
+
+// Lightweight inline localization helper: 0=ENG (base), 1=PT-BR, 2=ES
+inline const char* Tr(const char* en, const char* pt, const char* es) {
+    const int lang = ws::g_language;
+    if (lang == 1) return pt;
+    if (lang == 2) return es;
+    return en;
+}
 int g_dragDX = 0, g_dragDY = 0;
 bool g_positioned = false, g_dragging = false, g_draggingHud = false;
 bool g_savedFlash = false, g_csvFlash = false;
@@ -442,7 +450,7 @@ void RenderFullProfiler(int screenW, int screenH) {
     AddText(x + w - 29.0f, y + 8.0f, 18.0f, 0xFFFFFFFF, "X", 16.0f);
 
     // Tabs (4)
-    const char* tabs[4] = {"Visao Geral", "Papyrus", "DLLs & FPS", "Log Tempo Real"};
+    const char* tabs[4] = {Tr("Overview", "Visao Geral", "Resumen"), "Papyrus", Tr("DLLs & FPS", "DLLs & FPS", "DLLs y FPS"), Tr("Live Log", "Log Tempo Real", "Log en Vivo")};
     const float tabY = y + 40.0f, tabH = 30.0f, tabGap = 6.0f;
     const float tabW = (w - pad * 2.0f - tabGap * 3.0f) / 4.0f;
     for (int t = 0; t < 4; ++t) {
@@ -522,7 +530,7 @@ void RenderFullProfiler(int screenW, int screenH) {
 
         // Toolbar
         AddRect(cx, cy, 118.0f, 26.0f, g_fpRolling ? g_colBtn : g_colSwitchOn);
-        AddText(cx + 10.0f, cy + 4.0f, 100.0f, 0xFFFFFFFF, g_fpRolling ? "Janela: 10s" : "Janela: Sessao", 13.0f);
+        AddText(cx + 10.0f, cy + 4.0f, 100.0f, 0xFFFFFFFF, g_fpRolling ? Tr("Window: 10s", "Janela: 10s", "Ventana: 10s") : Tr("Window: Session", "Janela: Sessao", "Ventana: Sesion"), 13.0f);
 
         const char* sorts[5] = {"Total%", "Avg", "Max", "Calls/s", "Slices"};
         for (int s = 0; s < 5; ++s) {
@@ -530,7 +538,7 @@ void RenderFullProfiler(int screenW, int screenH) {
             AddRect(bx, cy, 72.0f, 26.0f, g_fpScriptSort == s ? g_colSwitchOn : g_colBtn);
             AddText(bx + 10.0f, cy + 4.0f, 56.0f, 0xFFFFFFFF, sorts[s], 12.5f);
         }
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d scripts (clique na coluna)", count);
+        _snprintf_s(buf, sizeof buf, _TRUNCATE, Tr("%d scripts (click header)", "%d scripts (clique na coluna)", "%d scripts (clic en columna)"), count);
         AddText(cx + cw - 220.0f, cy + 5.0f, 216.0f, g_colMuted, buf, 12.0f);
 
         // Column headers (clickable)
@@ -611,10 +619,10 @@ void RenderFullProfiler(int screenW, int screenH) {
 
         // Toolbar
         AddRect(cx, cy, 118.0f, 26.0f, g_fpDllModsOnly ? g_colSwitchOn : g_colBtn);
-        AddText(cx + 10.0f, cy + 4.0f, 102.0f, 0xFFFFFFFF, g_fpDllModsOnly ? "Filtro: So Mods" : "Filtro: Todos", 12.5f);
+        AddText(cx + 10.0f, cy + 4.0f, 102.0f, 0xFFFFFFFF, g_fpDllModsOnly ? Tr("Filter: Mods Only", "Filtro: So Mods", "Filtro: Solo Mods") : Tr("Filter: All", "Filtro: Todos", "Filtro: Todos"), 12.5f);
 
         AddRect(cx + 126.0f, cy, 104.0f, 26.0f, g_fpDllHitch ? g_colSwitchOff : g_colSwitchOn);
-        AddText(cx + 135.0f, cy + 4.0f, 88.0f, 0xFFFFFFFF, g_fpDllHitch ? "Modo: Hitch" : "Modo: Geral", 12.5f);
+        AddText(cx + 135.0f, cy + 4.0f, 88.0f, 0xFFFFFFFF, g_fpDllHitch ? Tr("Mode: Hitch", "Modo: Hitch", "Modo: Hitch") : Tr("Mode: Overall", "Modo: Geral", "Modo: General"), 12.5f);
 
         AddRect(cx + 238.0f, cy, 104.0f, 26.0f, g_fpDllBlame ? g_colSwitchOn : g_colBtn);
         AddText(cx + 247.0f, cy + 4.0f, 88.0f, 0xFFFFFFFF, g_fpDllBlame ? "Stack: Blame" : "Stack: Self", 12.5f);
@@ -673,7 +681,7 @@ void RenderFullProfiler(int screenW, int screenH) {
 
         if (count == 0 && g_fpDllModsOnly) {
             AddText(cx + 12.0f, listY + 12.0f, cw - 24.0f, g_colMuted,
-                    "Sem amostras de DLLs de mods ainda (jogue ou alterne para 'Filtro: Todos').", 12.5f);
+                    Tr("No mod DLL samples yet (play or switch to 'Filter: All').", "Sem amostras de DLLs de mods ainda (jogue ou alterne para 'Filtro: Todos').", "Sin muestras de DLLs de mods aun (juega o cambia a 'Filtro: Todos')."), 12.5f);
         }
 
         for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
@@ -706,7 +714,7 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int count = ws::CopyLogEvents(g_fpLogs, ws::kMaxLogEvents);
 
         AddRect(cx, cy, 108.0f, 26.0f, ws::g_logPaused ? g_colSwitchOff : g_colSwitchOn);
-        AddText(cx + 16.0f, cy + 4.0f, 84.0f, 0xFFFFFFFF, ws::g_logPaused ? "Retomar" : "Pausar", 13.0f);
+        AddText(cx + 16.0f, cy + 4.0f, 84.0f, 0xFFFFFFFF, ws::g_logPaused ? Tr("Resume", "Retomar", "Reanudar") : Tr("Pause", "Pausar", "Pausar"), 13.0f);
 
         AddRect(cx + 116.0f, cy, 92.0f, 26.0f, g_colBtn);
         AddText(cx + 136.0f, cy + 4.0f, 64.0f, 0xFFFFFFFF, "Limpar", 13.0f);
@@ -753,7 +761,7 @@ void RenderFullProfiler(int screenW, int screenH) {
     }
 
     // Footer hint
-    AddText(cx, y + h - 24.0f, cw, g_colMuted, "Roda do rato: scroll  |  Esc: Voltar ao menu  |  F5: Guardar INI", 12.0f);
+    AddText(cx, y + h - 24.0f, cw, g_colMuted, Tr("Mouse wheel: scroll  |  Esc: Back to menu  |  F5: Save INI", "Roda do rato: scroll  |  Esc: Voltar ao menu  |  F5: Guardar INI", "Rueda del raton: scroll  |  Esc: Volver al menu  |  F5: Guardar INI"), 12.0f);
 }
 
 void RenderHudOverlay(int screenW, int screenH, bool editing) {
@@ -765,8 +773,13 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
 
     const float fx = static_cast<float>(hx), fy = static_cast<float>(hy);
     const float fw = static_cast<float>(hw), fh = static_cast<float>(hh);
-    AddRect(fx, fy, fw, fh, editing ? 0xDC141A22 : 0xB810151C);
-    AddRect(fx, fy, fw, 2.5f * s, g_colAccent);
+    if (!ws::g_hudTransparent) {
+        AddRect(fx, fy, fw, fh, editing ? 0xDC141A22 : 0xB810151C);
+        AddRect(fx, fy, fw, 2.5f * s, g_colAccent);
+    } else if (editing) {
+        AddRect(fx, fy, fw, fh, 0x3A10151C);
+        AddRect(fx, fy, fw, 1.5f, g_colAccent);
+    }
     if (editing) {
         AddRect(fx, fy + fh - 1.5f, fw, 1.5f, g_colAccent);
         AddRect(fx, fy, 1.5f, fh, g_colAccent);
@@ -789,8 +802,8 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     AddText(badgeX + (tier == 1 ? 12.0f : 8.0f) * s, badgeY + 1.5f * s, badgeW - 8.0f * s, tierFg, tierLbl, 11.5f * s);
 
     const bool fastActive = ws::g_fastOn && !ws::g_paused;
-    _snprintf_s(buf, sizeof buf, _TRUNCATE, "Atores: %ld  |  FastMode: %s",
-                ws::g_crowdActors, fastActive ? "ON" : "FILA");
+    _snprintf_s(buf, sizeof buf, _TRUNCATE, Tr("Near:%ld Cbt:%ld | Fast:%s", "Perto:%ld Cbt:%ld | Fast:%s", "Cerca:%ld Cbt:%ld | Fast:%s"),
+                ws::g_crowdActors, ws::g_crowdCombatActors, fastActive ? "ON" : "FILA");
     AddText(fx + 10.0f * s, fy + 27.0f * s, fw - 20.0f * s,
             fastActive ? g_colGood : g_colWarn, buf, 12.5f * s);
 
@@ -848,7 +861,7 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
 
     if (ws::g_hudShowTopDlls && ws::g_dllProfilerInstalled) {
         AddText(fx + 10.0f * s, sy, fw - 20.0f * s, g_colAccent,
-                ws::g_dllProfilerOn ? "Top Mods (DLL CPU):" : "DLL Profiler desligado", 12.0f * s);
+                ws::g_dllProfilerOn ? Tr("Top Mods (DLL CPU):", "Top Mods (DLL CPU):", "Top Mods (CPU DLL):") : Tr("DLL Profiler off", "DLL Profiler desligado", "DLL Profiler apagado"), 12.0f * s);
         sy += 16.0f * s;
         int maxD = ws::g_hudTopDllsCount;
         if (maxD < 2) maxD = 2;
@@ -1057,134 +1070,125 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
             ry += 32;
         }
 
-        // Independent persistent HUD Monitor controls (starts at y + 414)
-        AddText(static_cast<float>(x + 20), static_cast<float>(y + 414), 480.0f, g_colAccent,
-                "Monitor HUD Persistente (FPS / Fila / Top Scripts / DLLs)", 15.0f);
+        // Independent persistent HUD Monitor & Language settings (starts at y + 414)
+        AddText(static_cast<float>(x + 20), static_cast<float>(y + 414), 520.0f, g_colAccent,
+                Tr("Mini HUD & Preferences", "Mini HUD e Preferencias", "Mini HUD y Preferencias"), 15.0f);
 
         AddRect(static_cast<float>(x + 18), static_cast<float>(y + 438), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 443), 360.0f, g_colText, "Monitor HUD (Overlay)", 16.0f);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + 443), 380.0f, g_colText,
+                Tr("Mini HUD (Overlay)", "Monitor HUD (Overlay)", "Monitor HUD (Overlay)"), 16.0f);
         AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 441), 68.0f, 22.0f,
                 ws::g_hudEnabled ? g_colSwitchOn : g_colSwitchOff);
         AddText(static_cast<float>(x + pw - 96 + (ws::g_hudEnabled ? 22.0f : 18.0f)), static_cast<float>(y + 443),
                 52.0f, 0xFFFFFFFF, ws::g_hudEnabled ? "ON" : "OFF", 15.0f);
 
         AddRect(static_cast<float>(x + 18), static_cast<float>(y + 470), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 475), 360.0f, g_colText, "HUD: Mostrar Top Scripts", 16.0f);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + 475), 380.0f, g_colText,
+                Tr("HUD: Show Top Scripts", "HUD: Mostrar Top Scripts", "HUD: Mostrar Top Scripts"), 16.0f);
         AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 473), 68.0f, 22.0f,
                 ws::g_hudShowTopScripts ? g_colSwitchOn : g_colSwitchOff);
         AddText(static_cast<float>(x + pw - 96 + (ws::g_hudShowTopScripts ? 22.0f : 18.0f)), static_cast<float>(y + 475),
                 52.0f, 0xFFFFFFFF, ws::g_hudShowTopScripts ? "ON" : "OFF", 15.0f);
 
         AddRect(static_cast<float>(x + 18), static_cast<float>(y + 502), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 507), 360.0f, g_colText, "HUD: Mostrar Top DLLs (CPU)", 16.0f);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + 507), 380.0f, g_colText,
+                Tr("HUD: Show Top Mods (DLL)", "HUD: Mostrar Top Mods (DLL)", "HUD: Mostrar Top Mods (DLL)"), 16.0f);
         AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 505), 68.0f, 22.0f,
                 ws::g_hudShowTopDlls ? g_colSwitchOn : g_colSwitchOff);
         AddText(static_cast<float>(x + pw - 96 + (ws::g_hudShowTopDlls ? 22.0f : 18.0f)), static_cast<float>(y + 507),
                 52.0f, 0xFFFFFFFF, ws::g_hudShowTopDlls ? "ON" : "OFF", 15.0f);
 
+        AddRect(static_cast<float>(x + 18), static_cast<float>(y + 534), static_cast<float>(pw - 36), 28.0f, g_colHeader);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + 539), 380.0f, g_colText,
+                Tr("HUD: Transparent Background", "HUD: Fundo Transparente", "HUD: Fondo Transparente"), 16.0f);
+        AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 537), 68.0f, 22.0f,
+                ws::g_hudTransparent ? g_colSwitchOn : g_colSwitchOff);
+        AddText(static_cast<float>(x + pw - 96 + (ws::g_hudTransparent ? 22.0f : 18.0f)), static_cast<float>(y + 539),
+                52.0f, 0xFFFFFFFF, ws::g_hudTransparent ? "ON" : "OFF", 15.0f);
+
         // Corner presets
-        AddText(static_cast<float>(x + 24), static_cast<float>(y + 542), 80.0f, g_colText, "Posicao:", 15.0f);
-        const char* corners[4] = {"Sup.Esq", "Sup.Dir", "Inf.Esq", "Inf.Dir"};
+        AddText(static_cast<float>(x + 24), static_cast<float>(y + 574), 80.0f, g_colText,
+                Tr("Position:", "Posicao:", "Posicion:"), 15.0f);
+        const char* corners[4] = {
+            Tr("Top L", "Sup.Esq", "Sup.Izq"),
+            Tr("Top R", "Sup.Dir", "Sup.Der"),
+            Tr("Bot L", "Inf.Esq", "Inf.Izq"),
+            Tr("Bot R", "Inf.Dir", "Inf.Der")
+        };
         for (int c = 0; c < 4; ++c) {
             const float bx = static_cast<float>(x + 110 + c * 90);
-            AddRect(bx, static_cast<float>(y + 538), 82.0f, 26.0f, g_colBtn);
-            AddText(bx + 12.0f, static_cast<float>(y + 542), 72.0f, g_colText, corners[c], 14.0f);
+            AddRect(bx, static_cast<float>(y + 570), 82.0f, 26.0f, g_colBtn);
+            AddText(bx + 12.0f, static_cast<float>(y + 574), 72.0f, g_colText, corners[c], 14.0f);
         }
-        AddText(static_cast<float>(x + 476), static_cast<float>(y + 543), 150.0f, g_colMuted, "ou arraste HUD", 13.0f);
+        AddText(static_cast<float>(x + 476), static_cast<float>(y + 575), 156.0f, g_colMuted,
+                Tr("or drag HUD", "ou arraste HUD", "o arrastra HUD"), 13.0f);
 
         // Scale & MaxExtra
         char buf[160];
-        AddText(static_cast<float>(x + 24), static_cast<float>(y + 578), 80.0f, g_colText, "Tamanho:", 15.0f);
-        AddRect(static_cast<float>(x + 110), static_cast<float>(y + 574), 30.0f, 26.0f, g_colBtn);
-        AddText(static_cast<float>(x + 121), static_cast<float>(y + 577), 20.0f, g_colText, "-", 17.0f);
+        AddText(static_cast<float>(x + 24), static_cast<float>(y + 610), 80.0f, g_colText,
+                Tr("Scale:", "Tamanho:", "Tamano:"), 15.0f);
+        AddRect(static_cast<float>(x + 110), static_cast<float>(y + 606), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 121), static_cast<float>(y + 609), 20.0f, g_colText, "-", 17.0f);
         _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.0f%%", static_cast<double>(ws::g_hudScale * 100.0f));
-        AddText(static_cast<float>(x + 148), static_cast<float>(y + 578), 52.0f, g_colAccent, buf, 15.0f);
-        AddRect(static_cast<float>(x + 202), static_cast<float>(y + 574), 30.0f, 26.0f, g_colBtn);
-        AddText(static_cast<float>(x + 212), static_cast<float>(y + 577), 20.0f, g_colText, "+", 17.0f);
+        AddText(static_cast<float>(x + 148), static_cast<float>(y + 610), 52.0f, g_colAccent, buf, 15.0f);
+        AddRect(static_cast<float>(x + 202), static_cast<float>(y + 606), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 212), static_cast<float>(y + 609), 20.0f, g_colText, "+", 17.0f);
 
-        AddText(static_cast<float>(x + 265), static_cast<float>(y + 578), 85.0f, g_colText, "MaxExtra:", 15.0f);
-        AddRect(static_cast<float>(x + 355), static_cast<float>(y + 574), 30.0f, 26.0f, g_colBtn);
-        AddText(static_cast<float>(x + 366), static_cast<float>(y + 577), 20.0f, g_colText, "-", 17.0f);
+        AddText(static_cast<float>(x + 265), static_cast<float>(y + 610), 85.0f, g_colText, "MaxExtra:", 15.0f);
+        AddRect(static_cast<float>(x + 355), static_cast<float>(y + 606), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 366), static_cast<float>(y + 609), 20.0f, g_colText, "-", 17.0f);
         _snprintf_s(buf, sizeof buf, _TRUNCATE, "%.2f ms", static_cast<double>(ws::g_maxExtraBudgetMs));
-        AddText(static_cast<float>(x + 392), static_cast<float>(y + 578), 70.0f, g_colAccent, buf, 15.0f);
-        AddRect(static_cast<float>(x + 465), static_cast<float>(y + 574), 30.0f, 26.0f, g_colBtn);
-        AddText(static_cast<float>(x + 475), static_cast<float>(y + 577), 20.0f, g_colText, "+", 17.0f);
+        AddText(static_cast<float>(x + 392), static_cast<float>(y + 610), 70.0f, g_colAccent, buf, 15.0f);
+        AddRect(static_cast<float>(x + 465), static_cast<float>(y + 606), 30.0f, 26.0f, g_colBtn);
+        AddText(static_cast<float>(x + 475), static_cast<float>(y + 609), 20.0f, g_colText, "+", 17.0f);
 
-        // List size & sort controls
-        AddText(static_cast<float>(x + 24), static_cast<float>(y + 616), 72.0f, g_colText, "Scripts:", 14.5f);
-        AddRect(static_cast<float>(x + 92), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
-        AddText(static_cast<float>(x + 101), static_cast<float>(y + 614), 16.0f, g_colText, "-", 16.0f);
+        // List size & Language selector (3 options: ENG base, PT-BR, ES)
+        AddText(static_cast<float>(x + 24), static_cast<float>(y + 648), 72.0f, g_colText, "Scripts:", 14.5f);
+        AddRect(static_cast<float>(x + 92), static_cast<float>(y + 644), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 101), static_cast<float>(y + 646), 16.0f, g_colText, "-", 16.0f);
         _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d", static_cast<int>(ws::g_hudTopScriptsCount));
-        AddText(static_cast<float>(x + 124), static_cast<float>(y + 615), 26.0f, g_colAccent, buf, 14.5f);
-        AddRect(static_cast<float>(x + 152), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
-        AddText(static_cast<float>(x + 160), static_cast<float>(y + 614), 16.0f, g_colText, "+", 16.0f);
+        AddText(static_cast<float>(x + 124), static_cast<float>(y + 647), 26.0f, g_colAccent, buf, 14.5f);
+        AddRect(static_cast<float>(x + 152), static_cast<float>(y + 644), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 160), static_cast<float>(y + 646), 16.0f, g_colText, "+", 16.0f);
 
-        AddText(static_cast<float>(x + 196), static_cast<float>(y + 616), 54.0f, g_colText, "DLLs:", 14.5f);
-        AddRect(static_cast<float>(x + 246), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
-        AddText(static_cast<float>(x + 255), static_cast<float>(y + 614), 16.0f, g_colText, "-", 16.0f);
+        AddText(static_cast<float>(x + 196), static_cast<float>(y + 648), 54.0f, g_colText, "Mods:", 14.5f);
+        AddRect(static_cast<float>(x + 246), static_cast<float>(y + 644), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 255), static_cast<float>(y + 646), 16.0f, g_colText, "-", 16.0f);
         _snprintf_s(buf, sizeof buf, _TRUNCATE, "%d", static_cast<int>(ws::g_hudTopDllsCount));
-        AddText(static_cast<float>(x + 278), static_cast<float>(y + 615), 26.0f, g_colAccent, buf, 14.5f);
-        AddRect(static_cast<float>(x + 306), static_cast<float>(y + 612), 26.0f, 24.0f, g_colBtn);
-        AddText(static_cast<float>(x + 314), static_cast<float>(y + 614), 16.0f, g_colText, "+", 16.0f);
+        AddText(static_cast<float>(x + 278), static_cast<float>(y + 647), 26.0f, g_colAccent, buf, 14.5f);
+        AddRect(static_cast<float>(x + 306), static_cast<float>(y + 644), 26.0f, 24.0f, g_colBtn);
+        AddText(static_cast<float>(x + 314), static_cast<float>(y + 646), 16.0f, g_colText, "+", 16.0f);
 
-        AddRect(static_cast<float>(x + 356), static_cast<float>(y + 612), 240.0f, 24.0f,
-                ws::g_profilerSortByMax ? g_colSwitchOn : g_colBtn);
-        AddText(static_cast<float>(x + 368), static_cast<float>(y + 615), 220.0f, g_colText,
-                ws::g_profilerSortByMax ? "Ordem Scripts: Pico (max ms)" : "Ordem Scripts: Total (%)", 13.5f);
+        AddText(static_cast<float>(x + 346), static_cast<float>(y + 648), 64.0f, g_colText,
+                Tr("Lang:", "Idioma:", "Idioma:"), 14.0f);
+        const char* langs[3] = {"ENG", "PT-BR", "ES"};
+        for (int li = 0; li < 3; ++li) {
+            const float lx = static_cast<float>(x + 412 + li * 68);
+            const bool active = (ws::g_language == li);
+            AddRect(lx, static_cast<float>(y + 644), 62.0f, 24.0f, active ? g_colSwitchOn : g_colBtn);
+            AddText(lx + (li == 1 ? 8.0f : 17.0f), static_cast<float>(y + 647), 50.0f, 0xFFFFFFFF, langs[li], 13.0f);
+        }
 
-        // Friendly color-coded Live Status Strip (y + 646..676)
-        const float stripY = static_cast<float>(y + 646);
-        const float stripH = 26.0f;
-        const float stripW = static_cast<float>(pw - 36);
-        AddRect(static_cast<float>(x + 18), stripY, stripW, stripH, 0xFF131920);
-        AddRect(static_cast<float>(x + 18), stripY, 3.0f, stripH, g_colAccent);
-
-        const LONG mTier = ws::g_crowdTier;
-        const char* mTierStr = mTier >= 2 ? "MASS" : (mTier == 1 ? "MED" : "NORM");
-        const DWORD mTierCol = mTier >= 2 ? g_colBad : (mTier == 1 ? g_colWarn : g_colGood);
-        const bool mFast = ws::g_fastOn && !ws::g_paused;
-
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "FPS %.1f", g_fps);
-        AddText(static_cast<float>(x + 28), stripY + 5.0f, 82.0f,
-                g_fps >= 45.0f ? g_colGood : (g_fps >= 25.0f ? g_colWarn : g_colBad), buf, 13.5f);
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Atores %ld", ws::g_crowdActors);
-        AddText(static_cast<float>(x + 114), stripY + 5.0f, 92.0f, g_colText, buf, 13.5f);
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Tier %s", mTierStr);
-        AddText(static_cast<float>(x + 208), stripY + 5.0f, 88.0f, mTierCol, buf, 13.5f);
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Fast %s", mFast ? "ON" : "FILA");
-        AddText(static_cast<float>(x + 300), stripY + 5.0f, 86.0f, mFast ? g_colGood : g_colWarn, buf, 13.5f);
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "Guard %lld", ws::g_crowdScriptGuardHits);
-        AddText(static_cast<float>(x + 392), stripY + 5.0f, 108.0f,
-                ws::g_crowdScriptGuardHits > 0 ? g_colAccent : g_colMuted, buf, 13.5f);
-        _snprintf_s(buf, sizeof buf, _TRUNCATE, "LongStr %lld", ws::g_longStringsFixed);
-        AddText(static_cast<float>(x + 506), stripY + 5.0f, 118.0f,
-                ws::g_longStringsFixed > 0 ? g_colGood : g_colMuted, buf, 13.5f);
-
-        // Live summary
-        _snprintf_s(buf, sizeof buf, _TRUNCATE,
-                    "Roll: %lld (%.1f/s) | Adapt: %lld | Pac: %lld | Overlap: %lld | NullGuard: %ld",
-                    ws::g_rollCalls, g_rollRate, ws::g_adaptiveCalls,
-                    ws::g_crowdPacedFrames, ws::g_overlap, ws::g_hostileNullPrevented);
-        AddText(static_cast<float>(x + 22), static_cast<float>(y + 682), static_cast<float>(pw - 44), g_colMuted, buf, 12.8f);
-
-        // Bottom buttons: Reset, Export CSV, Abrir Profiler, Guardar
+        // Bottom buttons: Reset, Export CSV, Open Profiler, Save
         AddRect(static_cast<float>(x + 18), static_cast<float>(y + ph - 44), 118.0f, 28.0f, g_colBtn);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + ph - 40), 104.0f, g_colText, "Resetar Stats", 14.0f);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + ph - 40), 104.0f, g_colText,
+                Tr("Reset Stats", "Resetar Stats", "Reiniciar Stats"), 14.0f);
 
         AddRect(static_cast<float>(x + 144), static_cast<float>(y + ph - 44), 118.0f, 28.0f, g_colBtn);
         AddText(static_cast<float>(x + 156), static_cast<float>(y + ph - 40), 102.0f, g_colText,
-                g_csvFlash ? "CSV Criado" : "Exportar CSV", 14.0f);
+                g_csvFlash ? Tr("CSV Saved", "CSV Criado", "CSV Creado") : Tr("Export CSV", "Exportar CSV", "Exportar CSV"), 14.0f);
 
         AddRect(static_cast<float>(x + 270), static_cast<float>(y + ph - 44), 134.0f, 28.0f, g_colHeader);
         AddRect(static_cast<float>(x + 270), static_cast<float>(y + ph - 44), 134.0f, 2.0f, g_colAccent);
-        AddText(static_cast<float>(x + 284), static_cast<float>(y + ph - 40), 114.0f, g_colAccent, "Abrir Profiler", 14.0f);
+        AddText(static_cast<float>(x + 284), static_cast<float>(y + ph - 40), 114.0f, g_colAccent,
+                Tr("Open Profiler", "Abrir Profiler", "Abrir Profiler"), 14.0f);
 
         AddText(static_cast<float>(x + 416), static_cast<float>(y + ph - 39), 102.0f, g_colMuted,
                 "F5 / Esc", 13.0f);
 
         AddRect(static_cast<float>(x + pw - 122), static_cast<float>(y + ph - 44), 104.0f, 28.0f, g_colSwitchOn);
         AddText(static_cast<float>(x + pw - 103), static_cast<float>(y + ph - 40), 84.0f, 0xFFFFFFFF,
-                g_savedFlash ? "Guardado" : "Guardar", 14.5f);
+                g_savedFlash ? Tr("Saved", "Guardado", "Guardado") : Tr("Save", "Guardar", "Guardar"), 14.5f);
     }
 
     if (ws::g_hudEnabled && !ws::g_fullProfilerOpen) {
@@ -1401,10 +1405,15 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
             ws::g_hudShowTopDlls = !ws::g_hudShowTopDlls;
             return true;
         }
+        // HUD Transparent Background toggle row
+        if (my >= y + 534 && my <= y + 562) {
+            ws::g_hudTransparent = !ws::g_hudTransparent;
+            return true;
+        }
     }
 
     // Corner position presets
-    if (my >= y + 538 && my <= y + 564) {
+    if (my >= y + 570 && my <= y + 596) {
         int hx, hy, hw, hh;
         GetHudRect(g_width, g_height, hx, hy, hw, hh);
         for (int c = 0; c < 4; ++c) {
@@ -1420,7 +1429,7 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
     }
 
     // HUD Scale & MaxExtraBudget controls
-    if (my >= y + 574 && my <= y + 600) {
+    if (my >= y + 606 && my <= y + 632) {
         if (mx >= x + 110 && mx <= x + 140) {
             float s = ws::g_hudScale - 0.10f;
             ws::g_hudScale = s < 0.70f ? 0.70f : s;
@@ -1437,8 +1446,8 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         return true;
     }
 
-    // List size & sort controls
-    if (my >= y + 612 && my <= y + 636) {
+    // List size & Language selector controls (0=ENG, 1=PT-BR, 2=ES)
+    if (my >= y + 644 && my <= y + 668) {
         if (mx >= x + 92 && mx <= x + 118) {
             int v = ws::g_hudTopScriptsCount - 1;
             ws::g_hudTopScriptsCount = v < 3 ? 3 : v;
@@ -1451,9 +1460,14 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         } else if (mx >= x + 306 && mx <= x + 332) {
             int v = ws::g_hudTopDllsCount + 1;
             ws::g_hudTopDllsCount = v > ws::kMaxTopDlls ? ws::kMaxTopDlls : v;
-        } else if (mx >= x + 356 && mx <= x + 596) {
-            ws::g_profilerSortByMax = !ws::g_profilerSortByMax;
-            ws::RefreshProfilerSnapshot();
+        } else {
+            for (int li = 0; li < 3; ++li) {
+                const int lx = x + 412 + li * 68;
+                if (mx >= lx && mx <= lx + 62) {
+                    ws::g_language = li;
+                    break;
+                }
+            }
         }
         return true;
     }

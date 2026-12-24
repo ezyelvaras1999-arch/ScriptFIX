@@ -65,6 +65,10 @@ void LoadHudIni() {
     if (s < 0.70f) s = 0.70f;
     if (s > 1.80f) s = 1.80f;
     g_hudScale = s;
+    g_hudTransparent = Ini("HudTransparent", 0) != 0;
+    int lang = static_cast<int>(Ini("Language", 0));
+    if (lang < 0 || lang > 2) lang = 0;
+    g_language = lang;
 }
 
 void SaveIniSettings() {
@@ -106,6 +110,9 @@ void SaveIniSettings() {
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudY", buf, ini);
     snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_hudScale));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudScale", buf, ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTransparent", g_hudTransparent ? "1" : "0", ini);
+    snprintf(buf, sizeof buf, "%d", static_cast<int>(g_language));
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "Language", buf, ini);
 
     Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d GCBugFix=%d ArrayCreateCap=%d SafeIntDiv=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
          g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0,
@@ -132,8 +139,8 @@ DWORD WINAPI CountsLoop(void*) {
              g_adaptiveCalls, g_adaptiveTicks * g_msPerTick * 1000,
              g_lastMsgWaiting, g_unformatted, g_overlap, g_frozen, g_ordered, g_pended, refused, byTest);
         if (g_crowdEngineOn) {
-            Line("crowd actors=%ld tier=%ld mass=%ld fps=%.1f ft=%.1fms faces=%ld farPhys=%ld paced=%lld scriptGuard=%lld longStr=%lld",
-                 g_crowdActors, g_crowdTier, g_crowdMassMode, g_crowdFps, g_crowdFrameMs,
+            Line("crowd near=%ld combat=%ld total=%ld tier=%ld mass=%ld fps=%.1f ft=%.1fms faces=%ld farPhys=%ld paced=%lld scriptGuard=%lld longStr=%lld",
+                 g_crowdActors, g_crowdCombatActors, g_crowdTotalLoaded, g_crowdTier, g_crowdMassMode, g_crowdFps, g_crowdFrameMs,
                  g_crowdFaceCurrent, g_crowdFarPhysActive,
                  g_crowdPacedFrames, g_crowdScriptGuardHits, g_longStringsFixed);
         }

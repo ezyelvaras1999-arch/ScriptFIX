@@ -24,8 +24,14 @@ bool g_crowdScriptGuardOn = true;
 bool g_crowdAIBudgetOn = true;
 
 // --- Live telemetry ---
+bool g_crowdAlwaysOptimize = true;
+float g_crowdRadius = 5000.0f;
+
 volatile LONG g_crowdActors = 0;
+volatile LONG g_crowdCombatActors = 0;
+volatile LONG g_crowdTotalLoaded = 0;
 volatile LONG g_crowdMassMode = 0;
+static DWORD g_lastActorScanMs = 0;
 volatile LONG g_crowdTier = 0;        // 0=Normal, 1=Medium, 2=Mass
 volatile float g_crowdFps = 0.0f;
 volatile float g_crowdFrameMs = 0.0f;
@@ -41,6 +47,7 @@ namespace {
 constexpr uintptr_t kRvaProcessListsPtr = 0x00EE32E8;       // VA 0x012E32E8
 constexpr uintptr_t kRvaProcessListsCallSite = 0x00294895;  // VA 0x00694895 (call 0x0075D2A0)
 constexpr uintptr_t kRvaProcessListsUpdate = 0x0035D2A0;    // VA 0x0075D2A0
+constexpr uintptr_t kRvaLookupREFRByHandle = 0x000A9180;    // VA 0x004A9180 (SKSE 1.7.3)
 
 constexpr uintptr_t kRvaFaceGenMgrPtr = 0x00EE3538;         // VA 0x012E3538
 constexpr uintptr_t kRvaIniFacesToMorph = 0x00E5D2D4;       // VA 0x0125D2D4 (default 10)
@@ -109,7 +116,7 @@ void UpdateFaceLimit(int tier) {
     }
 
     const uint32_t want = (tier == 1)
-        ? ((g_crowdAnimatedFaces > 25) ? 25u : static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 10))
+        ? ((g_crowdAnimatedFaces > 16) ? 16u : static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 10))
         : ce::core::AnimatedFaces(
             tier >= 2,
             static_cast<uint32_t>(g_crowdAnimatedFaces > 0 ? g_crowdAnimatedFaces : 0),
@@ -200,20 +207,58 @@ void UpdateAIBudget(int tier) {
 using ProcessListsUpdateFn = void(__thiscall*)(void*);
 ProcessListsUpdateFn g_origProcessListsUpdate = nullptr;
 
-uint32_t ReadActorCountSafe(uintptr_t pl) {
-    if (!pl) return 0;
-    uint32_t total = 0;
+using LookupREFRByHandleFn = bool(__cdecl*)(uint32_t* refHandle, uintptr_t* refrOut);
+
+void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, uint32_t& outTotal) {
+    outNear = 0;
+    outCombat = 0;
+    outTotal = 0;
+    if (!pl) return;
+
+    const float radius = (g_crowdRadius > 256.0f && g_crowdRadius < 25000.0f) ? g_crowdRadius : 5000.0f;
+    const float radius2 = radius * radius;
+    const auto lookupFn = reinterpret_cast<LookupREFRByHandleFn>(Exe(kRvaLookupREFRByHandle));
+    const uintptr_t player = g_player;
+    const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
+
     __try {
-        // On TESV.exe 1.9.32.0 (verified in 0x0075C9B0 and 0x0075C7B0):
+        // Read player world position (+0x34 verified in SKSE 1.7.3 GameReferences.h)
+        if (!player) return;
+        const float px = *reinterpret_cast<const float*>(player + 0x34);
+        const float py = *reinterpret_cast<const float*>(player + 0x38);
+        const float pz = *reinterpret_cast<const float*>(player + 0x3C);
+
         // BSTArray<ActorHandle> at +0x40 (size +0x48) and +0x4C (size +0x54).
-        const uint32_t c1 = *reinterpret_cast<const uint32_t*>(pl + 0x48);
-        const uint32_t c2 = *reinterpret_cast<const uint32_t*>(pl + 0x54);
-        if (c1 <= 4096) total += c1;
-        if (c2 <= 4096) total += c2;
+        const uintptr_t lists[2] = {pl + 0x40, pl + 0x4C};
+        for (int l = 0; l < 2; ++l) {
+            const uintptr_t arrData = *reinterpret_cast<const uintptr_t*>(lists[l]);
+            const uint32_t arrSize = *reinterpret_cast<const uint32_t*>(lists[l] + 8);
+            if (!arrData || arrSize == 0 || arrSize > 2048) continue;
+            outTotal += arrSize;
+
+            const uint32_t* handles = reinterpret_cast<const uint32_t*>(arrData);
+            for (uint32_t i = 0; i < arrSize; ++i) {
+                uint32_t h = handles[i];
+                if (h == 0 || h == 0x00100000u) continue;
+                uintptr_t refr = 0;
+                if (!lookupFn(&h, &refr) || !refr || refr == player) continue;
+
+                const float ax = *reinterpret_cast<const float*>(refr + 0x34);
+                const float ay = *reinterpret_cast<const float*>(refr + 0x38);
+                const float az = *reinterpret_cast<const float*>(refr + 0x3C);
+                const float dx = ax - px;
+                const float dy = ay - py;
+                const float dz = az - pz;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > radius2) continue;
+
+                ++outNear;
+                const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+                if (cc != 0) ++outCombat;
+            }
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
     }
-    return total;
 }
 
 void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
@@ -232,36 +277,45 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
     g_lastFrameQpc = nowQpc;
 
     if (g_crowdEngineOn) {
-        const uint32_t actors = ReadActorCountSafe(reinterpret_cast<uintptr_t>(self));
-        g_crowdActors = static_cast<LONG>(actors);
+        const DWORD nowMs = GetTickCount();
+        if (g_lastActorScanMs == 0 || (nowMs - g_lastActorScanMs) >= 250u) {
+            g_lastActorScanMs = nowMs;
+            uint32_t nearA = 0, combatA = 0, totalA = 0;
+            ScanNearbyActorsSafe(reinterpret_cast<uintptr_t>(self), nearA, combatA, totalA);
+            g_crowdActors = static_cast<LONG>(nearA);
+            g_crowdCombatActors = static_cast<LONG>(combatA);
+            g_crowdTotalLoaded = static_cast<LONG>(totalA);
 
-        const uint32_t midThr = static_cast<uint32_t>(g_crowdMidThreshold > 10 ? g_crowdMidThreshold : 35);
-        const uint32_t massThr = static_cast<uint32_t>(g_crowdMassThreshold > static_cast<int>(midThr) ? g_crowdMassThreshold : 60);
-        const int prevTier = static_cast<int>(g_crowdTier);
-        int tier = prevTier;
-        if (actors >= massThr) {
-            tier = 2;
-        } else if (prevTier == 2 && actors >= (massThr * 4) / 5) {
-            tier = 2;
-        } else if (actors >= midThr) {
-            tier = 1;
-        } else if (prevTier >= 1 && actors >= (midThr * 4) / 5) {
-            tier = 1;
-        } else {
-            tier = 0;
+            const int prevTier = static_cast<int>(g_crowdTier);
+            int tier = prevTier;
+            // Real proximity + combat tiers (ignores distant animals/guards outside CrowdRadius)
+            if (combatA >= 4 || nearA >= 15) {
+                tier = 2;  // MASS battle / dense crowd
+            } else if (prevTier == 2 && (combatA >= 3 || nearA >= 12)) {
+                tier = 2;
+            } else if (combatA >= 2 || nearA >= 6) {
+                tier = 1;  // Busy city / light skirmish
+            } else if (prevTier >= 1 && (combatA >= 1 || nearA >= 4)) {
+                tier = 1;
+            } else {
+                tier = 0;
+            }
+
+            if (tier != prevTier) {
+                g_crowdTier = tier;
+                g_crowdMassMode = (tier >= 2) ? 1 : 0;
+                const char* name = (tier == 2) ? "MASS" : (tier == 1 ? "MED" : "NORMAL");
+                Line("[CrowdEngine] Tier -> %s (near=%u, combat=%u, total=%u, radius=%.0f)",
+                     name, nearA, combatA, totalA, g_crowdRadius);
+            }
         }
 
-        if (tier != prevTier) {
-            g_crowdTier = tier;
-            g_crowdMassMode = (tier >= 2) ? 1 : 0;
-            const char* name = (tier == 2) ? "MASS" : (tier == 1 ? "MED" : "NORMAL");
-            Line("[CrowdEngine] Tier -> %s (actors=%u, mid=%u, mass=%u)", name, actors, midThr, massThr);
-        }
-
-        const bool isMass = (tier >= 2);
-        UpdateFaceLimit(tier);
-        UpdateFarPhysics(isMass);
-        UpdateAIBudget(tier);
+        // FPS-first decoupling: keep MED baseline optimizations always active when CrowdAlwaysOptimize=1
+        // (even in cities with no combat or low nearby count), escalating to MASS in heavy fights.
+        const int optTier = g_crowdAlwaysOptimize ? (g_crowdTier >= 2 ? 2 : 1) : static_cast<int>(g_crowdTier);
+        UpdateFaceLimit(optTier);
+        UpdateFarPhysics(optTier >= 1);
+        UpdateAIBudget(optTier);
     }
 
     if (g_origProcessListsUpdate) {
@@ -276,7 +330,7 @@ float g_avgDelta = 0.0f;
 bool g_twoSteps = false;
 
 void __cdecl HookSetStepTime(float delta, int complex, int arg3) {
-    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || complex != 0 || g_crowdMassMode == 0 ||
+    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || complex != 0 || (!g_crowdAlwaysOptimize && g_crowdTier == 0) ||
         !(delta > 0.0f) || !std::isfinite(delta)) {
         g_avgDelta = 0.0f;
         g_twoSteps = false;
@@ -380,6 +434,8 @@ void InstallCrowdEngine() {
     g_crowdPhysicsPaceOn = Ini("PhysicsPace", 1) != 0;
     g_crowdScriptGuardOn = Ini("ScriptGuard", 1) != 0;
     g_crowdAIBudgetOn = Ini("AIBudget", 1) != 0;
+    g_crowdAlwaysOptimize = Ini("CrowdAlwaysOptimize", 1) != 0;
+    g_crowdRadius = IniFloat("CrowdRadius", 5000.0f);
 
     if (!g_crowdEngineOn) {
         Line("[CrowdEngine] disabled in INI");

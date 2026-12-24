@@ -251,6 +251,8 @@ inline volatile bool g_hudEnabled = false;
 inline volatile int g_hudX = -1;
 inline volatile int g_hudY = 16;
 inline volatile float g_hudScale = 1.0f;
+inline volatile bool g_hudTransparent = false;
+inline volatile int g_language = 0;  // 0=ENG (base), 1=PT-BR, 2=ES
 inline volatile bool g_fullProfilerOpen = false;
 inline volatile bool g_logPaused = false;
 
@@ -312,7 +314,9 @@ extern float g_crowdMassNavDistHidden;
 extern bool g_crowdPhysicsPaceOn;
 extern bool g_crowdScriptGuardOn;
 extern bool g_crowdAIBudgetOn;
-extern volatile LONG g_crowdActors;
+extern volatile LONG g_crowdActors;        // nearby actors within CrowdRadius
+extern volatile LONG g_crowdCombatActors;  // nearby actors in combat within CrowdRadius
+extern volatile LONG g_crowdTotalLoaded;   // raw loaded ProcessLists actor count
 extern volatile LONG g_crowdMassMode;
 extern volatile LONG g_crowdFaceCurrent;
 extern volatile LONG g_crowdFarPhysActive;
