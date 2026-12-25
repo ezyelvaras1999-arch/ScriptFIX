@@ -69,6 +69,7 @@ volatile LONG g_loggedEndSceneHud = 0;
 volatile LONG g_loggedPresentHud = 0;
 volatile LONG g_loggedStateBlockErr = 0;
 volatile LONG g_loggedBeginSceneErr = 0;
+volatile LONG g_loggedSkippedRt = 0;
 
 // In-game Mod INI Viewer / Editor state
 struct IniEntry {
@@ -1003,9 +1004,28 @@ void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
     }
 }
 
+bool IsRenderingToBackBuffer(IDirect3DDevice9* d) {
+    IDirect3DSurface9* rt = nullptr;
+    IDirect3DSurface9* bb = nullptr;
+    if (FAILED(d->GetRenderTarget(0, &rt)) || !rt) return false;
+    if (FAILED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) {
+        rt->Release();
+        return false;
+    }
+    const bool match = (rt == bb);
+    bb->Release();
+    rt->Release();
+    return match;
+}
+
 HRESULT STDMETHODCALLTYPE HookedEndScene(IDirect3DDevice9* d) {
     if (ws::g_hudEnabled && InterlockedCompareExchange(&g_open, 0, 0) == 0 && d == g_device &&
         InterlockedCompareExchange(&g_hudDrawnInKhaos, 0, 0) == 0) {
+        if (!IsRenderingToBackBuffer(d)) {
+            if (InterlockedExchange(&g_loggedSkippedRt, 1) == 0)
+                ws::Line("HUD: skipped intermediate render target EndScene");
+            return g_origEndScene(d);
+        }
         DrawPersistentHud(d, true);
         InterlockedExchange(&g_hudDrawnInKhaos, 1);
     }
