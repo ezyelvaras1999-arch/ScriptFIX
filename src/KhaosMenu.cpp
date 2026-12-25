@@ -88,6 +88,7 @@ char g_iniModName[80] = {};
 int g_iniScroll = 0;
 bool g_iniSavedFlash = false;
 bool g_iniNotFound = false;
+void RenderIniModal(int screenW, int screenH);
 
 // Live telemetry sampled every 250 ms
 constexpr int kGraphPoints = 240;  // 60 seconds @ 4 Hz
