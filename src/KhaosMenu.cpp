@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <cstdlib>
+#include <cctype>
 
 namespace {
 constexpr int kCell = 32, kCols = 16, kRows = 8, kAtlasW = kCell * kCols, kAtlasH = kCell * kRows;
@@ -55,11 +57,37 @@ float g_advance[128] = {};
 std::vector<Vertex> g_vertices;
 SHORT g_polledKeys[256] = {};
 
-// Persistent Present hook (slot 17 on IDirect3DDevice9 vtable) so HUD stays visible after KHA-OS closes
+// Persistent D3D9 hooks: EndScene (slot 42, primary inside active scene) + Present (slot 17, fallback & reset)
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+using EndSceneFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*);
 PresentFn g_origPresent = nullptr;
+EndSceneFn g_origEndScene = nullptr;
 void** g_presentSlot = nullptr;
+void** g_endSceneSlot = nullptr;
 volatile LONG g_hudDrawnInKhaos = 0;
+volatile LONG g_loggedEndSceneHud = 0;
+volatile LONG g_loggedPresentHud = 0;
+volatile LONG g_loggedStateBlockErr = 0;
+volatile LONG g_loggedBeginSceneErr = 0;
+
+// In-game Mod INI Viewer / Editor state
+struct IniEntry {
+    char section[64];
+    char key[64];
+    char value[128];
+    bool isSection;
+    bool isBool;
+    bool isFloat;
+    bool isInt;
+    bool dirty;
+};
+std::vector<IniEntry> g_iniEntries;
+bool g_iniModalOpen = false;
+char g_iniPath[MAX_PATH] = {};
+char g_iniModName[80] = {};
+int g_iniScroll = 0;
+bool g_iniSavedFlash = false;
+bool g_iniNotFound = false;
 
 // Live telemetry sampled every 250 ms
 constexpr int kGraphPoints = 240;  // 60 seconds @ 4 Hz
@@ -652,11 +680,12 @@ void RenderFullProfiler(int screenW, int screenH) {
         const float hy = cy + 136.0f;
         AddRect(cx, hy, cw, 24.0f, g_colHeader);
         const float cName = cx + 8.0f;
-        const float cBuck = cx + cw - 392.0f;
-        const float cAll = cx + cw - 266.0f;
-        const float cHitch = cx + cw - 196.0f;
-        const float cBlame = cx + cw - 126.0f;
-        const float cHits = cx + cw - 58.0f;
+        const float cBuck = cx + cw - 432.0f;
+        const float cAll = cx + cw - 306.0f;
+        const float cHitch = cx + cw - 236.0f;
+        const float cBlame = cx + cw - 166.0f;
+        const float cHits = cx + cw - 98.0f;
+        const float cIni = cx + cw - 40.0f;
         auto drawDCol = [&](float hx, float hw, int colId, const char* label) {
             const bool active = (g_fpDllSort == colId);
             if (active) AddRect(hx - 4.0f, hy + 21.5f, hw, 2.5f, g_colAccent);
@@ -664,12 +693,13 @@ void RenderFullProfiler(int screenW, int screenH) {
             _snprintf_s(hbuf, sizeof hbuf, _TRUNCATE, active ? (g_fpDllAsc ? "%s ^" : "%s v") : "%s", label);
             AddText(hx, hy + 4.0f, hw - 4.0f, active ? 0xFFFFFFFF : g_colAccent, hbuf, 12.0f);
         };
-        drawDCol(cName, cw - 406.0f, 0, g_fpDllModsOnly ? "Mod / SKSE DLL" : "Modulo / DLL");
+        drawDCol(cName, cw - 446.0f, 0, g_fpDllModsOnly ? "Mod / SKSE DLL" : "Modulo / DLL");
         drawDCol(cBuck, 122.0f, 1, "Subsistema");
         drawDCol(cAll, 66.0f, 2, "Geral %");
         drawDCol(cHitch, 66.0f, 3, "Hitch %");
         drawDCol(cBlame, 66.0f, 4, "Blame %");
-        drawDCol(cHits, 56.0f, 5, "Hits");
+        drawDCol(cHits, 52.0f, 5, "Hits");
+        AddText(cIni + 2.0f, hy + 4.0f, 34.0f, g_colAccent, "INI", 12.0f);
 
         float maxBar = 0.01f;
         for (int i = 0; i < count; ++i) {
@@ -707,9 +737,9 @@ void RenderFullProfiler(int screenW, int screenH) {
             if (td.calm) {
                 char cbuf[64];
                 _snprintf_s(cbuf, sizeof cbuf, _TRUNCATE, "[CALM] %s", td.name);
-                AddText(cName, ry + 2.5f, cw - 410.0f, g_colAccent, cbuf, 12.5f);
+                AddText(cName, ry + 2.5f, cw - 450.0f, g_colAccent, cbuf, 12.5f);
             } else {
-                AddText(cName, ry + 2.5f, cw - 410.0f, rc, td.name, 12.5f);
+                AddText(cName, ry + 2.5f, cw - 450.0f, rc, td.name, 12.5f);
             }
             AddText(cBuck, ry + 2.5f, 120.0f, BucketColor(td.bucket), BucketLabel(td.bucket), 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.sharePct);
@@ -719,7 +749,11 @@ void RenderFullProfiler(int screenW, int screenH) {
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.blamePct);
             AddText(cBlame, ry + 2.5f, 64.0f, g_fpDllSort == 4 ? rc : g_colMuted, buf, 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%lld", g_fpDllHitch ? td.hitchHits : (g_fpDllBlame ? td.blameHits : td.hits));
-            AddText(cHits, ry + 2.5f, 54.0f, g_fpDllSort == 5 ? rc : g_colMuted, buf, 12.0f);
+            AddText(cHits, ry + 2.5f, 52.0f, g_fpDllSort == 5 ? rc : g_colMuted, buf, 12.0f);
+            if (td.bucket == 1) {
+                AddRect(cIni, ry + 2.0f, 34.0f, rowH - 4.0f, g_colBtn);
+                AddText(cIni + 6.0f, ry + 2.5f, 24.0f, 0xFFFFFFFF, "INI", 11.0f);
+            }
         }
     } else {
         // --- Tab 3: Log Tempo Real ---
@@ -774,6 +808,7 @@ void RenderFullProfiler(int screenW, int screenH) {
 
     // Footer hint
     AddText(cx, y + h - 24.0f, cw, g_colMuted, Tr("Mouse wheel: scroll  |  Esc: Back to menu  |  F5: Save INI", "Roda do rato: scroll  |  Esc: Voltar ao menu  |  F5: Guardar INI", "Rueda del raton: scroll  |  Esc: Volver al menu  |  F5: Guardar INI"), 12.0f);
+    if (g_iniModalOpen) RenderIniModal(screenW, screenH);
 }
 
 void RenderHudOverlay(int screenW, int screenH, bool editing) {
@@ -898,12 +933,42 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     }
 }
 
+bool FlushVerticesInScene(IDirect3DDevice9* d, int width, int height) {
+    if (g_vertices.empty()) return false;
+    IDirect3DStateBlock9* state = nullptr;
+    HRESULT hr = d->CreateStateBlock(D3DSBT_ALL, &state);
+    if (FAILED(hr) || !state) {
+        if (InterlockedExchange(&g_loggedStateBlockErr, 1) == 0)
+            ws::Line("HUD: CreateStateBlock failed (hr=0x%08lX)", static_cast<unsigned long>(hr));
+        return false;
+    }
+    hr = state->Capture();
+    if (FAILED(hr)) {
+        state->Release();
+        return false;
+    }
+    SetRenderStates(d, width, height);
+    d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_vertices.size() / 3), g_vertices.data(), sizeof(Vertex));
+    state->Apply();
+    state->Release();
+    return true;
+}
+
 void FlushVertices(IDirect3DDevice9* d, int width, int height) {
     if (g_vertices.empty()) return;
     IDirect3DStateBlock9* state = nullptr;
-    if (FAILED(d->CreateStateBlock(D3DSBT_ALL, &state)) || !state) return;
+    HRESULT hr = d->CreateStateBlock(D3DSBT_ALL, &state);
+    if (FAILED(hr) || !state) {
+        if (InterlockedExchange(&g_loggedStateBlockErr, 1) == 0)
+            ws::Line("HUD: CreateStateBlock failed in FlushVertices (hr=0x%08lX)", static_cast<unsigned long>(hr));
+        return;
+    }
     if (FAILED(state->Capture())) { state->Release(); return; }
-    const bool began = SUCCEEDED(d->BeginScene());
+    hr = d->BeginScene();
+    const bool began = SUCCEEDED(hr);
+    if (!began && InterlockedExchange(&g_loggedBeginSceneErr, 1) == 0) {
+        ws::Line("HUD: BeginScene failed in FlushVertices (hr=0x%08lX)", static_cast<unsigned long>(hr));
+    }
     SetRenderStates(d, width, height);
     d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_vertices.size() / 3), g_vertices.data(), sizeof(Vertex));
     if (began) d->EndScene();
@@ -911,39 +976,327 @@ void FlushVertices(IDirect3DDevice9* d, int width, int height) {
     state->Release();
 }
 
-HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
-    if (InterlockedExchange(&g_hudDrawnInKhaos, 0) == 0 && ws::g_hudEnabled && d == g_device) {
-        SampleTelemetry();
-        UiLock lock;
-        D3DVIEWPORT9 vp = {};
-        int w = g_width, h = g_height;
-        if (SUCCEEDED(d->GetViewport(&vp)) && vp.Width >= 320 && vp.Height >= 240) {
-            w = static_cast<int>(vp.Width);
-            h = static_cast<int>(vp.Height);
-            g_width = w;
-            g_height = h;
-        }
-        if (w >= 320 && h >= 240 && (g_atlas || BuildAtlas(d))) {
-            g_vertices.clear();
-            g_vertices.reserve(2048);
-            RenderHudOverlay(w, h, false);
+void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
+    SampleTelemetry();
+    UiLock lock;
+    D3DVIEWPORT9 vp = {};
+    int w = g_width, h = g_height;
+    if (SUCCEEDED(d->GetViewport(&vp)) && vp.Width >= 320 && vp.Height >= 240) {
+        w = static_cast<int>(vp.Width);
+        h = static_cast<int>(vp.Height);
+        g_width = w;
+        g_height = h;
+    }
+    if (w >= 320 && h >= 240 && (g_atlas || BuildAtlas(d))) {
+        g_vertices.clear();
+        g_vertices.reserve(2048);
+        RenderHudOverlay(w, h, false);
+        if (inScene) {
+            if (FlushVerticesInScene(d, w, h) && InterlockedExchange(&g_loggedEndSceneHud, 1) == 0)
+                ws::Line("HUD: persistent overlay drawing via EndScene (%dx%d)", w, h);
+        } else {
             FlushVertices(d, w, h);
+            if (InterlockedExchange(&g_loggedPresentHud, 1) == 0)
+                ws::Line("HUD: persistent overlay drawing via Present fallback (%dx%d)", w, h);
         }
+    }
+}
+
+HRESULT STDMETHODCALLTYPE HookedEndScene(IDirect3DDevice9* d) {
+    if (ws::g_hudEnabled && InterlockedCompareExchange(&g_open, 0, 0) == 0 && d == g_device &&
+        InterlockedCompareExchange(&g_hudDrawnInKhaos, 0, 0) == 0) {
+        DrawPersistentHud(d, true);
+        InterlockedExchange(&g_hudDrawnInKhaos, 1);
+    }
+    return g_origEndScene(d);
+}
+
+HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
+    if (InterlockedExchange(&g_hudDrawnInKhaos, 0) == 0 && ws::g_hudEnabled && InterlockedCompareExchange(&g_open, 0, 0) == 0 && d == g_device) {
+        DrawPersistentHud(d, false);
     }
     return g_origPresent(d, src, dst, wnd, dirty);
 }
 
 void EnsurePresentHook(IDirect3DDevice9* d) {
-    if (!d || g_origPresent) return;
+    if (!d) return;
     void** vtable = *reinterpret_cast<void***>(d);
-    void** slot = &vtable[17];  // IDirect3DDevice9::Present
-    DWORD old = 0;
-    if (!VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) return;
-    g_origPresent = reinterpret_cast<PresentFn>(*slot);
-    *slot = reinterpret_cast<void*>(&HookedPresent);
-    g_presentSlot = slot;
-    VirtualProtect(slot, sizeof(void*), old, &old);
-    ws::Line("HUD: IDirect3DDevice9::Present hooked for persistent overlay");
+    if (!g_origEndScene) {
+        void** slot42 = &vtable[42];  // IDirect3DDevice9::EndScene
+        DWORD old = 0;
+        if (VirtualProtect(slot42, sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
+            g_origEndScene = reinterpret_cast<EndSceneFn>(*slot42);
+            *slot42 = reinterpret_cast<void*>(&HookedEndScene);
+            g_endSceneSlot = slot42;
+            VirtualProtect(slot42, sizeof(void*), old, &old);
+            ws::Line("HUD: IDirect3DDevice9::EndScene hooked for persistent overlay");
+        }
+    }
+    if (!g_origPresent) {
+        void** slot17 = &vtable[17];  // IDirect3DDevice9::Present
+        DWORD old = 0;
+        if (VirtualProtect(slot17, sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
+            g_origPresent = reinterpret_cast<PresentFn>(*slot17);
+            *slot17 = reinterpret_cast<void*>(&HookedPresent);
+            g_presentSlot = slot17;
+            VirtualProtect(slot17, sizeof(void*), old, &old);
+            ws::Line("HUD: IDirect3DDevice9::Present hooked for persistent overlay");
+        }
+    }
+}
+
+// --- In-game Mod INI Viewer / Editor helpers ---
+void TrimInPlace(char* str) {
+    size_t len = strlen(str);
+    while (len > 0 && (str[len - 1] == ' ' || str[len - 1] == '\t' || str[len - 1] == '\r' || str[len - 1] == '\n'))
+        str[--len] = '\0';
+    size_t start = 0;
+    while (str[start] == ' ' || str[start] == '\t') ++start;
+    if (start > 0) memmove(str, str + start, len - start + 1);
+}
+
+bool StrContainsCI(const char* hay, const char* needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    const size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower(static_cast<unsigned char>(p[i])) == tolower(static_cast<unsigned char>(needle[i])))
+            ++i;
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+bool FindModIniPath(const char* dllName, char* outPath, size_t outSize) {
+    outPath[0] = '\0';
+    char exePath[MAX_PATH] = {};
+    if (!GetModuleFileNameA(nullptr, exePath, MAX_PATH)) return false;
+    char* slash = strrchr(exePath, '\\');
+    if (!slash) return false;
+    *slash = '\0';
+
+    char stem[80] = {};
+    strncpy_s(stem, sizeof stem, dllName, _TRUNCATE);
+    char* dot = strrchr(stem, '.');
+    if (dot) *dot = '\0';
+
+    char candidate[MAX_PATH] = {};
+    _snprintf_s(candidate, sizeof candidate, _TRUNCATE, "%s\\Data\\SKSE\\Plugins\\%s.ini", exePath, stem);
+    if (GetFileAttributesA(candidate) != INVALID_FILE_ATTRIBUTES) {
+        strncpy_s(outPath, outSize, candidate, _TRUNCATE);
+        return true;
+    }
+
+    // Fallback: case-insensitive scan of Data\SKSE\Plugins\*.ini
+    char pattern[MAX_PATH] = {};
+    _snprintf_s(pattern, sizeof pattern, _TRUNCATE, "%s\\Data\\SKSE\\Plugins\\*.ini", exePath);
+    WIN32_FIND_DATAA fd = {};
+    HANDLE hFind = FindFirstFileA(pattern, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char fstem[80] = {};
+            strncpy_s(fstem, sizeof fstem, fd.cFileName, _TRUNCATE);
+            char* fdot = strrchr(fstem, '.');
+            if (fdot) *fdot = '\0';
+            if (StrContainsCI(fstem, stem) || StrContainsCI(stem, fstem)) {
+                _snprintf_s(outPath, outSize, _TRUNCATE, "%s\\Data\\SKSE\\Plugins\\%s", exePath, fd.cFileName);
+                FindClose(hFind);
+                return true;
+            }
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
+    return false;
+}
+
+void ClassifyIniValue(IniEntry& e) {
+    e.isBool = e.isFloat = e.isInt = false;
+    if (_stricmp(e.value, "true") == 0 || _stricmp(e.value, "false") == 0) {
+        e.isBool = true;
+        return;
+    }
+    if (!e.value[0]) return;
+    char* endp = nullptr;
+    strtol(e.value, &endp, 10);
+    if (endp && *endp == '\0') {
+        e.isInt = true;
+        return;
+    }
+    endp = nullptr;
+    strtod(e.value, &endp);
+    if (endp && *endp == '\0' && strchr(e.value, '.') != nullptr) {
+        e.isFloat = true;
+    }
+}
+
+void OpenModIni(const char* dllName) {
+    g_iniEntries.clear();
+    g_iniScroll = 0;
+    g_iniSavedFlash = false;
+    strncpy_s(g_iniModName, sizeof g_iniModName, dllName, _TRUNCATE);
+    g_iniNotFound = !FindModIniPath(dllName, g_iniPath, sizeof g_iniPath);
+    g_iniModalOpen = true;
+    if (g_iniNotFound) return;
+
+    FILE* fp = nullptr;
+    if (fopen_s(&fp, g_iniPath, "r") != 0 || !fp) {
+        g_iniNotFound = true;
+        return;
+    }
+    char line[512];
+    char curSec[64] = "";
+    while (fgets(line, sizeof line, fp) && g_iniEntries.size() < 400) {
+        TrimInPlace(line);
+        if (!line[0] || line[0] == ';' || line[0] == '#') continue;
+        if (line[0] == '[') {
+            char* rb = strchr(line, ']');
+            if (rb) {
+                *rb = '\0';
+                strncpy_s(curSec, sizeof curSec, line + 1, _TRUNCATE);
+                TrimInPlace(curSec);
+                IniEntry e = {};
+                strncpy_s(e.section, sizeof e.section, curSec, _TRUNCATE);
+                e.isSection = true;
+                g_iniEntries.push_back(e);
+            }
+            continue;
+        }
+        char* eq = strchr(line, '=');
+        if (eq && curSec[0]) {
+            *eq = '\0';
+            char key[64] = {};
+            char val[128] = {};
+            strncpy_s(key, sizeof key, line, _TRUNCATE);
+            strncpy_s(val, sizeof val, eq + 1, _TRUNCATE);
+            TrimInPlace(key);
+            TrimInPlace(val);
+            if (key[0]) {
+                IniEntry e = {};
+                strncpy_s(e.section, sizeof e.section, curSec, _TRUNCATE);
+                strncpy_s(e.key, sizeof e.key, key, _TRUNCATE);
+                strncpy_s(e.value, sizeof e.value, val, _TRUNCATE);
+                ClassifyIniValue(e);
+                g_iniEntries.push_back(e);
+            }
+        }
+    }
+    fclose(fp);
+}
+
+void SaveModIni() {
+    if (g_iniNotFound || !g_iniPath[0]) return;
+    int dirtyCount = 0;
+    for (const auto& e : g_iniEntries)
+        if (!e.isSection && e.dirty) ++dirtyCount;
+    if (dirtyCount == 0) return;
+
+    char bakPath[MAX_PATH] = {};
+    _snprintf_s(bakPath, sizeof bakPath, _TRUNCATE, "%s.bak", g_iniPath);
+    CopyFileA(g_iniPath, bakPath, TRUE);  // only creates backup if none exists yet
+
+    for (auto& e : g_iniEntries) {
+        if (!e.isSection && e.dirty) {
+            WritePrivateProfileStringA(e.section, e.key, e.value, g_iniPath);
+            e.dirty = false;
+        }
+    }
+    g_iniSavedFlash = true;
+    ws::Line("IniEditor: saved %d change(s) to %s", dirtyCount, g_iniPath);
+}
+
+void StepIniEntry(IniEntry& e, int dir) {
+    if (e.isBool) {
+        const bool cur = (_stricmp(e.value, "true") == 0);
+        strcpy_s(e.value, sizeof e.value, cur ? "false" : "true");
+        e.dirty = true;
+        g_iniSavedFlash = false;
+    } else if (e.isInt) {
+        long v = strtol(e.value, nullptr, 10) + dir;
+        _snprintf_s(e.value, sizeof e.value, _TRUNCATE, "%ld", v);
+        e.dirty = true;
+        g_iniSavedFlash = false;
+    } else if (e.isFloat) {
+        double v = strtod(e.value, nullptr);
+        double step = (v >= 100.0 || v <= -100.0) ? 10.0 : ((v >= 10.0 || v <= -10.0) ? 1.0 : 0.1);
+        v += step * dir;
+        _snprintf_s(e.value, sizeof e.value, _TRUNCATE, "%.2f", v);
+        e.dirty = true;
+        g_iniSavedFlash = false;
+    }
+}
+
+void RenderIniModal(int screenW, int screenH) {
+    int fx, fy, fw, fh;
+    GetFullRect(screenW, screenH, fx, fy, fw, fh);
+    const float mx = static_cast<float>(fx + 60);
+    const float my = static_cast<float>(fy + 46);
+    const float mw = static_cast<float>(fw - 120);
+    const float mh = static_cast<float>(fh - 92);
+
+    AddRect(static_cast<float>(fx), static_cast<float>(fy), static_cast<float>(fw), static_cast<float>(fh), 0xB805070A);
+    AddRect(mx, my, mw, mh, 0xF5141A22);
+    AddRect(mx, my, mw, 3.0f, g_colAccent);
+
+    char tbuf[128];
+    _snprintf_s(tbuf, sizeof tbuf, _TRUNCATE, "INI: %s", g_iniModName);
+    AddText(mx + 14.0f, my + 8.0f, mw - 70.0f, 0xFFFFFFFF, tbuf, 15.0f);
+    // Close [X]
+    AddRect(mx + mw - 38.0f, my + 6.0f, 28.0f, 24.0f, g_colBtn);
+    AddText(mx + mw - 29.0f, my + 9.0f, 16.0f, 0xFFFFFFFF, "X", 13.5f);
+
+    if (g_iniNotFound) {
+        AddText(mx + 16.0f, my + 56.0f, mw - 32.0f, g_colWarn,
+                Tr("No matching .ini found in Data\\SKSE\\Plugins\\",
+                   "Nenhum .ini encontrado em Data\\SKSE\\Plugins\\",
+                   "No se encontro .ini en Data\\SKSE\\Plugins\\"), 13.5f);
+    } else {
+        AddText(mx + 14.0f, my + 30.0f, mw - 28.0f, g_colMuted, g_iniPath, 11.5f);
+        const float listY = my + 52.0f;
+        const float rowH = 21.0f;
+        const int maxRows = static_cast<int>((mh - 96.0f) / rowH);
+        const int count = static_cast<int>(g_iniEntries.size());
+        const int maxScr = count > maxRows ? (count - maxRows) : 0;
+        if (g_iniScroll > maxScr) g_iniScroll = maxScr;
+        if (g_iniScroll < 0) g_iniScroll = 0;
+
+        for (int r = 0; r < maxRows && (g_iniScroll + r) < count; ++r) {
+            const IniEntry& e = g_iniEntries[g_iniScroll + r];
+            const float ry = listY + r * rowH;
+            if (e.isSection) {
+                AddRect(mx + 10.0f, ry, mw - 20.0f, rowH - 1.0f, g_colHeader);
+                char sbuf[80];
+                _snprintf_s(sbuf, sizeof sbuf, _TRUNCATE, "[%s]", e.section);
+                AddText(mx + 16.0f, ry + 3.0f, mw - 32.0f, g_colAccent, sbuf, 12.5f);
+            } else {
+                if ((r & 1) == 1) AddRect(mx + 10.0f, ry, mw - 20.0f, rowH, 0x30252E38);
+                AddText(mx + 22.0f, ry + 3.0f, mw - 270.0f, e.dirty ? g_colWarn : g_colText, e.key, 12.5f);
+                const float valX = mx + mw - 236.0f;
+                if (e.isBool) {
+                    const bool on = (_stricmp(e.value, "true") == 0);
+                    AddRect(valX + 60.0f, ry + 2.0f, 76.0f, rowH - 4.0f, on ? g_colSwitchOn : g_colSwitchOff);
+                    AddText(valX + 76.0f, ry + 3.0f, 52.0f, 0xFFFFFFFF, on ? "true" : "false", 11.5f);
+                } else if (e.isInt || e.isFloat) {
+                    AddRect(valX, ry + 2.0f, 24.0f, rowH - 4.0f, g_colBtn);
+                    AddText(valX + 8.0f, ry + 2.5f, 14.0f, 0xFFFFFFFF, "-", 12.5f);
+                    AddText(valX + 30.0f, ry + 3.0f, 110.0f, e.dirty ? g_colWarn : 0xFFFFFFFF, e.value, 12.0f);
+                    AddRect(valX + 144.0f, ry + 2.0f, 24.0f, rowH - 4.0f, g_colBtn);
+                    AddText(valX + 151.0f, ry + 2.5f, 14.0f, 0xFFFFFFFF, "+", 12.5f);
+                } else {
+                    AddText(valX, ry + 3.0f, 210.0f, g_colMuted, e.value, 11.5f);
+                }
+            }
+        }
+
+        // Save button
+        AddRect(mx + mw - 122.0f, my + mh - 36.0f, 108.0f, 26.0f, g_colSwitchOn);
+        AddText(mx + mw - 98.0f, my + mh - 32.0f, 72.0f, 0xFFFFFFFF,
+                g_iniSavedFlash ? Tr("Saved!", "Guardado!", "Guardado!") : Tr("Save INI", "Guardar INI", "Guardar INI"), 13.0f);
+    }
+    AddText(mx + 14.0f, my + mh - 31.0f, mw - 150.0f, g_colMuted,
+            Tr("Wheel: scroll  |  Esc: Close  |  Backup .bak created on save",
+               "Roda: scroll  |  Esc: Fechar  |  Backup .bak criado ao guardar",
+               "Rueda: scroll  |  Esc: Cerrar  |  Copia .bak al guardar"), 11.5f);
 }
 
 void PollMenuKeyboard() {
@@ -957,7 +1310,8 @@ void PollMenuKeyboard() {
         const bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
         if (down && !g_polledKeys[key]) {
             if (key == VK_ESCAPE) {
-                if (ws::g_fullProfilerOpen) ws::g_fullProfilerOpen = false;
+                if (g_iniModalOpen) g_iniModalOpen = false;
+                else if (ws::g_fullProfilerOpen) ws::g_fullProfilerOpen = false;
                 else InterlockedExchange(&g_open, 0);
             } else if (key == 'E') {
                 ws::g_adaptiveBudget = !ws::g_adaptiveBudget;
@@ -1223,6 +1577,11 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
     if (msg == WM_MOUSEWHEEL && menuOpen && ws::g_fullProfilerOpen) {
         const short delta = static_cast<short>((wp >> 16) & 0xFFFF);
         const int step = delta > 0 ? -3 : 3;
+        if (g_iniModalOpen) {
+            g_iniScroll += step;
+            if (g_iniScroll < 0) g_iniScroll = 0;
+            return true;
+        }
         g_fpScroll[g_fpTab] += step;
         if (g_fpScroll[g_fpTab] < 0) g_fpScroll[g_fpTab] = 0;
         return true;
@@ -1277,6 +1636,41 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         GetFullRect(g_width, g_height, fx, fy, fw, fh);
         const int pad = 16;
         if (mx < fx || mx > fx + fw || my < fy || my > fy + fh) return true;
+        // Handle INI Editor Modal clicks if open
+        if (g_iniModalOpen) {
+            const int ix = fx + 60, iy = fy + 46, iw = fw - 120, ih = fh - 92;
+            if (mx >= ix + iw - 40 && mx <= ix + iw - 6 && my >= iy + 4 && my <= iy + 32) {
+                g_iniModalOpen = false;
+                return true;
+            }
+            if (!g_iniNotFound) {
+                if (mx >= ix + iw - 122 && mx <= ix + iw - 14 && my >= iy + ih - 36 && my <= iy + ih - 10) {
+                    SaveModIni();
+                    return true;
+                }
+                const int listY = iy + 52;
+                const float rowH = 21.0f;
+                const int maxRows = static_cast<int>((ih - 96) / rowH);
+                if (my >= listY && my < listY + static_cast<int>(maxRows * rowH)) {
+                    const int r = static_cast<int>((my - listY) / rowH);
+                    const int idx = g_iniScroll + r;
+                    if (idx >= 0 && idx < static_cast<int>(g_iniEntries.size())) {
+                        IniEntry& e = g_iniEntries[idx];
+                        const int valX = ix + iw - 236;
+                        if (!e.isSection) {
+                            if (e.isBool && mx >= valX + 60 && mx <= valX + 136) {
+                                StepIniEntry(e, 1);
+                            } else if ((e.isInt || e.isFloat) && mx >= valX && mx <= valX + 24) {
+                                StepIniEntry(e, -1);
+                            } else if ((e.isInt || e.isFloat) && mx >= valX + 144 && mx <= valX + 168) {
+                                StepIniEntry(e, 1);
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         // Close [X]
         if (my >= fy + 6 && my <= fy + 34 && mx >= fx + fw - 40 && mx <= fx + fw - 8) {
             ws::g_fullProfilerOpen = false;
@@ -1346,12 +1740,12 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                 }
             } else if (my >= cy + 136 && my <= cy + 160) {
                 int col = -1;
-                if (mx < cx + cw - 396) col = 0;       // Modulo / DLL
-                else if (mx < cx + cw - 270) col = 1;  // Subsistema
-                else if (mx < cx + cw - 200) col = 2;  // Geral %
-                else if (mx < cx + cw - 130) col = 3;  // Hitch %
-                else if (mx < cx + cw - 62) col = 4;   // Blame %
-                else col = 5;                          // Hits
+                if (mx < cx + cw - 436) col = 0;       // Modulo / DLL
+                else if (mx < cx + cw - 310) col = 1;  // Subsistema
+                else if (mx < cx + cw - 240) col = 2;  // Geral %
+                else if (mx < cx + cw - 170) col = 3;  // Hitch %
+                else if (mx < cx + cw - 102) col = 4;  // Blame %
+                else if (mx < cx + cw - 44) col = 5;   // Hits
                 if (col >= 0) {
                     if (g_fpDllSort == col) g_fpDllAsc = !g_fpDllAsc;
                     else { g_fpDllSort = col; g_fpDllAsc = (col == 0 || col == 1); }
@@ -1362,7 +1756,11 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                 const int count = ws::CopyAllDlls(g_fpDlls, ws::kMaxAllDlls, g_fpDllHitch, g_fpDllBlame,
                                                   g_fpDllModsOnly, g_fpDllSort, g_fpDllAsc);
                 if (rowIdx >= 0 && rowIdx < count) {
-                    ws::ToggleCalmDll(g_fpDlls[rowIdx].name);
+                    if (g_fpDlls[rowIdx].bucket == 1 && mx >= cx + cw - 42) {
+                        OpenModIni(g_fpDlls[rowIdx].name);
+                    } else {
+                        ws::ToggleCalmDll(g_fpDlls[rowIdx].name);
+                    }
                 }
             }
         } else if (g_fpTab == 3 && my >= cy && my <= cy + 28) {

@@ -253,8 +253,21 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                 if (d2 > radius2) continue;
 
                 ++outNear;
-                const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
-                if (cc != 0) ++outCombat;
+                // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
+                bool inCombat = false;
+                void** vtbl = *reinterpret_cast<void***>(refr);
+                if (vtbl) {
+                    using IsInCombatFn = bool(__thiscall*)(void*);
+                    auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
+                    if (fn) {
+                        inCombat = fn(reinterpret_cast<void*>(refr));
+                    }
+                }
+                if (!inCombat && combatOff) {
+                    const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+                    if (cc != 0) inCombat = true;
+                }
+                if (inCombat) ++outCombat;
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
