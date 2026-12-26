@@ -391,6 +391,31 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         uintptr_t seen[512];
         int seenCount = 0;
 
+        // One-shot diagnostic probe of ProcessLists tArray<ActorHandle> slots (+0x00 .. +0x80)
+        static bool g_plProbed = false;
+        if (!g_plProbed) {
+            g_plProbed = true;
+            for (uintptr_t off = 0x00; off <= 0x80; off += 4) {
+                const uintptr_t data = *reinterpret_cast<const uintptr_t*>(pl + off);
+                const uint32_t cap = *reinterpret_cast<const uint32_t*>(pl + off + 4);
+                const uint32_t cnt = *reinterpret_cast<const uint32_t*>(pl + off + 8);
+                if (data > 0x01000000u && cap > 0 && cap <= 8192 && cnt <= cap && cnt > 0) {
+                    uint32_t h0 = 0;
+                    uintptr_t r0 = 0;
+                    bool ok0 = false;
+                    __try {
+                        h0 = *reinterpret_cast<const uint32_t*>(data);
+                        ok0 = (h0 != 0 && h0 != 0x00100000u && lookupFn(&h0, &r0) && r0 != 0);
+                        if (ok0) DecRefHandleSafe(r0);
+                    } __except (EXCEPTION_EXECUTE_HANDLER) {
+                        ok0 = false;
+                    }
+                    Line("[CrowdEngine] PLProbe off=+0x%02X data=%08X cnt=%u cap=%u lookup0=%d",
+                         static_cast<unsigned>(off), static_cast<uint32_t>(data), cnt, cap, ok0 ? 1 : 0);
+                }
+            }
+        }
+
         // Read metadata of all 4 slots for diagnostic proof
         for (int s = 0; s < 4; ++s) {
             const uintptr_t base = pl + 0x34 + static_cast<uintptr_t>(s) * 12u;

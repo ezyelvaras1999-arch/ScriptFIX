@@ -119,23 +119,34 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
         InterlockedAdd64(&g_ftEstVramBytes, EstimateTextureBytes(Width, Height, Levels, Format));
     }
 
-    // Safe VRAM optimization: official D3D9 SetLOD() ONLY on D3DPOOL_MANAGED compressed mipmapped textures
-    // >= MinEdge (skips UI/HUD/fonts/uncompressed overlays automatically, keeps LockRect(0) 100% safe).
-    if (!isRtOrDs && Pool == D3DPOOL_MANAGED && IsCompressedDxt(Format) &&
-        Levels >= 5u && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) &&
-        g_fastTexturesMipSkip > 0 && ppTexture && *ppTexture) {
-        const UINT skip = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
-        // Respect MinEdge floor: never shrink the longest edge below 512px
-        UINT safeSkip = 0;
-        UINT testEdge = maxEdge;
-        while (safeSkip < skip && testEdge >= 1024u && (Levels - safeSkip) > 4u) {
-            testEdge >>= 1;
-            ++safeSkip;
+    // Log first 6 large (1K+) texture descriptors once so we know exact Pool/Levels/Format in Skyrim LE
+    static volatile LONG g_ftSampleCount = 0;
+    if (!isRtOrDs && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) && ppTexture && *ppTexture) {
+        const LONG sampleIdx = InterlockedIncrement(&g_ftSampleCount);
+        const UINT realLevels = (*ppTexture)->GetLevelCount();
+        if (sampleIdx <= 6) {
+            Line("[FastTextures] Sample #%ld: %ux%u inLevels=%u realLevels=%u fmt=0x%08X pool=%u usage=0x%X dxt=%d",
+                 sampleIdx, Width, Height, Levels, realLevels, static_cast<UINT>(Format),
+                 static_cast<UINT>(Pool), static_cast<UINT>(Usage), IsCompressedDxt(Format) ? 1 : 0);
         }
-        if (safeSkip > 0) {
-            (*ppTexture)->SetLOD(safeSkip);
-            InterlockedIncrement64(&g_ftSkippedMips);
-            InterlockedAdd64(&g_ftSavedVramBytes, EstimateSkippedBytes(Width, Height, Levels, Format, safeSkip));
+
+        // Safe VRAM optimization: official D3D9 SetLOD() ONLY on D3DPOOL_MANAGED compressed mipmapped textures
+        // >= MinEdge (skips UI/HUD/fonts/uncompressed overlays automatically, keeps LockRect(0) 100% safe).
+        // Use realLevels from GetLevelCount() because Skyrim often passes Levels=0 (full mip chain).
+        if (Pool == D3DPOOL_MANAGED && IsCompressedDxt(Format) &&
+            realLevels >= 5u && g_fastTexturesMipSkip > 0) {
+            const UINT skip = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
+            UINT safeSkip = 0;
+            UINT testEdge = maxEdge;
+            while (safeSkip < skip && testEdge >= 1024u && (realLevels - safeSkip) > 4u) {
+                testEdge >>= 1;
+                ++safeSkip;
+            }
+            if (safeSkip > 0) {
+                (*ppTexture)->SetLOD(safeSkip);
+                InterlockedIncrement64(&g_ftSkippedMips);
+                InterlockedAdd64(&g_ftSavedVramBytes, EstimateSkippedBytes(Width, Height, realLevels, Format, safeSkip));
+            }
         }
     }
     return hr;

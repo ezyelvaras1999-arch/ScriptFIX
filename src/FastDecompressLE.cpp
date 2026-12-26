@@ -174,6 +174,64 @@ int __cdecl HookInflate(ZStreamMinimal* strm, int flush) {
     return rc;
 }
 
+uintptr_t g_inflateResume = 0;
+
+void __cdecl OnInflateLtcgHit(uintptr_t argEax, uintptr_t argEbx) {
+    InterlockedIncrement64(&g_fdZlibCalls);
+    // Best-effort safe prefetch of source stream if readable (never faults)
+    __try {
+        if (argEbx > 0x10000) {
+            const auto* strm = reinterpret_cast<const ZStreamMinimal*>(argEbx);
+            if (strm->next_in && strm->avail_in > 0 && strm->avail_in <= 0x04000000u) {
+                PrefetchSource(strm->next_in, strm->avail_in);
+                InterlockedAdd64(&g_fdZlibBytesOut, static_cast<LONG64>(strm->avail_in));
+            }
+        }
+        (void)argEax;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// Register-preserving naked detour for verified TESV.exe 1.9.32.0 inflate() LTCG prologue:
+//   55             push ebp
+//   56             push esi
+//   8B 73 1C       mov esi, [ebx+0x1C]
+// Preserves ALL general-purpose registers and EFLAGS verbatim.
+__declspec(naked) void HookInflateLtcg() {
+    __asm {
+        pushfd
+        pushad
+        push ebx
+        push eax
+        call OnInflateLtcgHit
+        add esp, 8
+        popad
+        popfd
+        push ebp
+        push esi
+        mov esi, [ebx+0x1C]
+        jmp dword ptr [g_inflateResume]
+    }
+}
+
+bool InstallLtcgInflateHook(uintptr_t target) {
+    const BYTE* p = reinterpret_cast<const BYTE*>(target);
+    // Strictly verify exact bytes 55 56 8B 73 1C before patching
+    if (!(p[0] == 0x55 && p[1] == 0x56 && p[2] == 0x8B && p[3] == 0x73 && p[4] == 0x1C)) {
+        return false;
+    }
+    g_inflateResume = target + 5;
+    DWORD oldProt = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(target), 5, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    BYTE* dst = reinterpret_cast<BYTE*>(target);
+    dst[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(dst + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&HookInflateLtcg) - (target + 5));
+    VirtualProtect(reinterpret_cast<void*>(target), 5, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), dst, 5);
+    return true;
+}
+
 bool InstallTrampoline5(uintptr_t target, void* detour, BYTE outTramp[16], uintptr_t* outOrig) {
     const BYTE* p = reinterpret_cast<const BYTE*>(target);
     size_t copyLen = 0;
@@ -223,13 +281,18 @@ void InstallFastDecompress() {
     snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
     const uint32_t inflateRva = ReadRvaIni(ini, "ZlibInflateRVA");
     if (inflateRva != 0) {
-        uintptr_t orig = 0;
-        if (InstallTrampoline5(g_exe + inflateRva, reinterpret_cast<void*>(&HookInflate), g_inflateTrampoline, &orig)) {
-            g_origInflate = reinterpret_cast<InflateFn>(orig);
+        if (InstallLtcgInflateHook(g_exe + inflateRva)) {
             g_fdHooksInstalled = true;
-            Line("[FastDecompress] zlib inflate hooked at RVA=0x%08X (L1 prefetch + timing active)", inflateRva);
+            Line("[FastDecompress] zlib inflate LTCG hooked at RVA=0x%08X (register-safe L1 prefetch + counters active)", inflateRva);
         } else {
-            Line("[FastDecompress] ZlibInflateRVA=0x%08X prologue not safe to trampoline, left untouched", inflateRva);
+            uintptr_t orig = 0;
+            if (InstallTrampoline5(g_exe + inflateRva, reinterpret_cast<void*>(&HookInflate), g_inflateTrampoline, &orig)) {
+                g_origInflate = reinterpret_cast<InflateFn>(orig);
+                g_fdHooksInstalled = true;
+                Line("[FastDecompress] zlib inflate hooked at RVA=0x%08X (L1 prefetch + timing active)", inflateRva);
+            } else {
+                Line("[FastDecompress] ZlibInflateRVA=0x%08X prologue not safe to trampoline, left untouched", inflateRva);
+            }
         }
     } else {
         Line("[FastDecompress] Discovery mode ready (set ZlibInflateRVA= in INI to enable prefetch/libdeflate hook)");
