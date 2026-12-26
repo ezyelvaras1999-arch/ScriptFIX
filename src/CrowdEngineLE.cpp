@@ -209,6 +209,26 @@ ProcessListsUpdateFn g_origProcessListsUpdate = nullptr;
 
 using LookupREFRByHandleFn = bool(__cdecl*)(uint32_t* refHandle, uintptr_t* refrOut);
 
+// Release BSHandleRefObject refcount incremented by LookupREFRByHandle (0x004A9180).
+// Verified in SKSE 1.7.3 GameReferences.h: handleRefObject is at TESObjectREFR+0x14,
+// m_uiRefCount is at +0x18, bits 0..9 (0x3FF) hold the 10-bit refcount.
+// Failing to decrement overflows into bit 10 (isHandleSet) in ~4 min and corrupts actor handles!
+inline void DecRefHandleSafe(uintptr_t refr) {
+    if (!refr) return;
+    auto* pRefCount = reinterpret_cast<volatile LONG*>(refr + 0x18);
+    const LONG oldRc = *pRefCount;
+    if ((oldRc & 0x3FF) > 0) {
+        const LONG newRc = InterlockedDecrement(pRefCount);
+        if ((newRc & 0x3FF) == 0) {
+            void** hvtbl = *reinterpret_cast<void***>(refr + 0x14);
+            if (hvtbl && hvtbl[1]) {
+                using DeleteThisFn = void(__thiscall*)(void*);
+                reinterpret_cast<DeleteThisFn>(hvtbl[1])(reinterpret_cast<void*>(refr + 0x14));
+            }
+        }
+    }
+}
+
 void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, uint32_t& outTotal) {
     outNear = 0;
     outCombat = 0;
@@ -221,12 +241,18 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
     const uintptr_t player = g_player;
     const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
 
+    static volatile LONG g_loggedScanDiag = 0;
+    uint32_t lookupOk = 0;
+    float minDist2 = 1.0e30f;
+    float px = 0.0f, py = 0.0f, pz = 0.0f;
+    bool hitExcept = false;
+
     __try {
         // Read player world position (+0x34 verified in SKSE 1.7.3 GameReferences.h)
         if (!player) return;
-        const float px = *reinterpret_cast<const float*>(player + 0x34);
-        const float py = *reinterpret_cast<const float*>(player + 0x38);
-        const float pz = *reinterpret_cast<const float*>(player + 0x3C);
+        px = *reinterpret_cast<const float*>(player + 0x34);
+        py = *reinterpret_cast<const float*>(player + 0x38);
+        pz = *reinterpret_cast<const float*>(player + 0x3C);
 
         // BSTArray<ActorHandle> at +0x40 (size +0x48) and +0x4C (size +0x54).
         const uintptr_t lists[2] = {pl + 0x40, pl + 0x4C};
@@ -241,36 +267,51 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                 uint32_t h = handles[i];
                 if (h == 0 || h == 0x00100000u) continue;
                 uintptr_t refr = 0;
-                if (!lookupFn(&h, &refr) || !refr || refr == player) continue;
+                if (!lookupFn(&h, &refr) || !refr) continue;
+                ++lookupOk;
 
-                const float ax = *reinterpret_cast<const float*>(refr + 0x34);
-                const float ay = *reinterpret_cast<const float*>(refr + 0x38);
-                const float az = *reinterpret_cast<const float*>(refr + 0x3C);
-                const float dx = ax - px;
-                const float dy = ay - py;
-                const float dz = az - pz;
-                const float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > radius2) continue;
+                if (refr != player) {
+                    const float ax = *reinterpret_cast<const float*>(refr + 0x34);
+                    const float ay = *reinterpret_cast<const float*>(refr + 0x38);
+                    const float az = *reinterpret_cast<const float*>(refr + 0x3C);
+                    const float dx = ax - px;
+                    const float dy = ay - py;
+                    const float dz = az - pz;
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < minDist2) minDist2 = d2;
 
-                ++outNear;
-                // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
-                bool inCombat = false;
-                void** vtbl = *reinterpret_cast<void***>(refr);
-                if (vtbl) {
-                    using IsInCombatFn = bool(__thiscall*)(void*);
-                    auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
-                    if (fn) {
-                        inCombat = fn(reinterpret_cast<void*>(refr));
+                    if (d2 <= radius2) {
+                        ++outNear;
+                        // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
+                        bool inCombat = false;
+                        void** vtbl = *reinterpret_cast<void***>(refr);
+                        if (vtbl) {
+                            using IsInCombatFn = bool(__thiscall*)(void*);
+                            auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
+                            if (fn) {
+                                inCombat = fn(reinterpret_cast<void*>(refr));
+                            }
+                        }
+                        if (!inCombat && combatOff) {
+                            const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+                            if (cc != 0) inCombat = true;
+                        }
+                        if (inCombat) ++outCombat;
                     }
                 }
-                if (!inCombat && combatOff) {
-                    const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
-                    if (cc != 0) inCombat = true;
-                }
-                if (inCombat) ++outCombat;
+
+                // Always release the refcount acquired by LookupREFRByHandle!
+                DecRefHandleSafe(refr);
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        hitExcept = true;
+    }
+
+    if (outTotal > 0 && outNear == 0 && InterlockedExchange(&g_loggedScanDiag, 1) == 0) {
+        Line("[CrowdEngine] ScanDiag: total=%u lookupOk=%u near=0 player=%08X pos=(%.1f,%.1f,%.1f) minDist=%.1f except=%d",
+             outTotal, lookupOk, static_cast<uint32_t>(player), px, py, pz,
+             (minDist2 < 1.0e29f) ? std::sqrt(minDist2) : -1.0f, hitExcept ? 1 : 0);
     }
 }
 
