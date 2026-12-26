@@ -374,56 +374,35 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         py = *reinterpret_cast<const float*>(player + 0x38);
         pz = *reinterpret_cast<const float*>(player + 0x3C);
 
-        // ProcessLists tArray<ActorHandle> (12 bytes each: data+0, cap+4, count+8):
-        //   +0x34 = highActorHandles (actors right next to the player in the open world!)
-        //   +0x40 = middleHighActorHandles
-        //   +0x4C = middleLowActorHandles
-        //   +0x58 = lowActorHandles (logged only in ScanDiag, not iterated)
-        const uintptr_t lists[3] = {pl + 0x34, pl + 0x40, pl + 0x4C};
-        uint32_t listSizes[4] = {};
-        uint32_t listCaps[4] = {};
+        // Verified TESV.exe 1.9.32.0 ProcessLists tArray<ActorHandle> layout (12 bytes each: data+0, cap+4, count+8):
+        //   +0x28 = highActorHandles        (active/rendered/combat actors right next to the player)
+        //   +0x34 = lowActorHandles         (all distant/unloaded actors in Skyrim — NOT iterated, count only!)
+        //   +0x40 = middleHighActorHandles  (nearby cell/transition actors)
+        //   +0x4C = middleLowActorHandles   (outer actors)
+        const uintptr_t lists[2] = {pl + 0x28, pl + 0x40};
+        const uint32_t hiCnt = *reinterpret_cast<const uint32_t*>(pl + 0x28 + 8);
+        const uint32_t hiCap = *reinterpret_cast<const uint32_t*>(pl + 0x28 + 4);
+        const uint32_t loCnt = *reinterpret_cast<const uint32_t*>(pl + 0x34 + 8);
+        const uint32_t loCap = *reinterpret_cast<const uint32_t*>(pl + 0x34 + 4);
+        const uint32_t mhCnt = *reinterpret_cast<const uint32_t*>(pl + 0x40 + 8);
+        const uint32_t mhCap = *reinterpret_cast<const uint32_t*>(pl + 0x40 + 4);
+        const uint32_t mlCnt = *reinterpret_cast<const uint32_t*>(pl + 0x4C + 8);
+        const uint32_t mlCap = *reinterpret_cast<const uint32_t*>(pl + 0x4C + 4);
+        const uint32_t listSizes[4] = {hiCnt, mhCnt, mlCnt, loCnt};
+        const uint32_t listCaps[4] = {hiCap, mhCap, mlCap, loCap};
         uint32_t sameCellNear = 0;
+
+        // Verified directly in TESV.exe 1.9.32.0:
+        //   TESObjectREFR::parentCell = +0x40 (VA 0x00903A50: mov eax, [eax+0x40])
+        //   TESObjectCELL::IsInterior = +0x2C & 1 (VA 0x00900F90: mov al, [eax+0x2C]; and al, 1)
         const uintptr_t playerCell = *reinterpret_cast<const uintptr_t*>(player + 0x40);
-        // Check if playerCell is an interior cell (TESObjectCELL::flags at +0x2C, kCellFlag_IsInterior = 0x01 in LE)
         const bool playerInterior = playerCell && ((*reinterpret_cast<const uint8_t*>(playerCell + 0x2C)) & 0x01u) != 0;
 
         // Track already-seen actors across lists so nobody is double-counted
         uintptr_t seen[512];
         int seenCount = 0;
 
-        // One-shot diagnostic probe of ProcessLists tArray<ActorHandle> slots (+0x00 .. +0x80)
-        static bool g_plProbed = false;
-        if (!g_plProbed) {
-            g_plProbed = true;
-            for (uintptr_t off = 0x00; off <= 0x80; off += 4) {
-                const uintptr_t data = *reinterpret_cast<const uintptr_t*>(pl + off);
-                const uint32_t cap = *reinterpret_cast<const uint32_t*>(pl + off + 4);
-                const uint32_t cnt = *reinterpret_cast<const uint32_t*>(pl + off + 8);
-                if (data > 0x01000000u && cap > 0 && cap <= 8192 && cnt <= cap && cnt > 0) {
-                    uint32_t h0 = 0;
-                    uintptr_t r0 = 0;
-                    bool ok0 = false;
-                    __try {
-                        h0 = *reinterpret_cast<const uint32_t*>(data);
-                        ok0 = (h0 != 0 && h0 != 0x00100000u && lookupFn(&h0, &r0) && r0 != 0);
-                        if (ok0) DecRefHandleSafe(r0);
-                    } __except (EXCEPTION_EXECUTE_HANDLER) {
-                        ok0 = false;
-                    }
-                    Line("[CrowdEngine] PLProbe off=+0x%02X data=%08X cnt=%u cap=%u lookup0=%d",
-                         static_cast<unsigned>(off), static_cast<uint32_t>(data), cnt, cap, ok0 ? 1 : 0);
-                }
-            }
-        }
-
-        // Read metadata of all 4 slots for diagnostic proof
-        for (int s = 0; s < 4; ++s) {
-            const uintptr_t base = pl + 0x34 + static_cast<uintptr_t>(s) * 12u;
-            listCaps[s] = *reinterpret_cast<const uint32_t*>(base + 4);
-            listSizes[s] = *reinterpret_cast<const uint32_t*>(base + 8);
-        }
-
-        for (int l = 0; l < 3; ++l) {
+        for (int l = 0; l < 2; ++l) {
             const uintptr_t arrData = *reinterpret_cast<const uintptr_t*>(lists[l]);
             const uint32_t arrCap = *reinterpret_cast<const uint32_t*>(lists[l] + 4);
             const uint32_t arrSize = *reinterpret_cast<const uint32_t*>(lists[l] + 8);
@@ -506,7 +485,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
             (g_lastScanDiagMs == 0 || (diagNow - g_lastScanDiagMs) >= 15000u)) {
             g_lastScanDiagMs = diagNow;
             ++g_scanDiagCount;
-            Line("[CrowdEngine] ScanDiag #%d: total=%u lookupOk=%u near=%u sameCell=%u (10k=%u 20k=%u) lists=[h=%u/%u mh=%u/%u ml=%u/%u l=%u/%u] pCell=%08X(int=%d) pos=(%.1f,%.1f,%.1f) minDist=%.1f closest=%08X except=%d",
+            Line("[CrowdEngine] ScanDiag #%d: total=%u lookupOk=%u near=%u sameCell=%u (10k=%u 20k=%u) lists=[hi=%u/%u mh=%u/%u ml=%u/%u low=%u/%u] pCell=%08X(int=%d) pos=(%.1f,%.1f,%.1f) minDist=%.1f closest=%08X except=%d",
                  g_scanDiagCount, outTotal, lookupOk, outNear, sameCellNear, near10k, near20k,
                  listSizes[0], listCaps[0], listSizes[1], listCaps[1],
                  listSizes[2], listCaps[2], listSizes[3], listCaps[3],

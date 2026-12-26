@@ -370,4 +370,16 @@ extern bool g_hiZReady;
 extern volatile LONG64 g_hiZTestedCount;
 extern volatile LONG64 g_hiZCulledCount;
 
+// --- FormList O(1) Cache (FormListCacheLE.cpp) --------------------------------------------------------------------
+void InstallFormListCache();
+void ClearFormListCache();
+void FormListCacheInvalidate(uint32_t listFormId);
+bool FormListCacheLookup(uintptr_t listForm, uint32_t targetFormId, int* outIdx);
+extern bool g_flCacheOn;
+extern bool g_flCacheReady;
+extern volatile LONG64 g_flCacheHits;
+extern volatile LONG64 g_flCacheMisses;
+extern volatile LONG64 g_flCacheRebuilds;
+extern volatile LONG64 g_flCacheInvalidations;
+
 }  // namespace ws
