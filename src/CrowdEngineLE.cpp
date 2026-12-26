@@ -353,15 +353,23 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
     const uintptr_t player = g_player;
     const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
 
-    static volatile LONG g_loggedScanDiag = 0;
+    static DWORD g_lastScanDiagMs = 0;
+    static int g_scanDiagCount = 0;
     uint32_t lookupOk = 0;
+    uint32_t near10k = 0;
+    uint32_t near20k = 0;
     float minDist2 = 1.0e30f;
+    float closestX = 0.0f, closestY = 0.0f, closestZ = 0.0f;
+    uint32_t closestForm = 0;
     float px = 0.0f, py = 0.0f, pz = 0.0f;
     bool hitExcept = false;
 
     __try {
         // Read player world position (+0x34 verified in SKSE 1.7.3 GameReferences.h)
-        if (!player) return;
+        if (!player) {
+            if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
+            return;
+        }
         px = *reinterpret_cast<const float*>(player + 0x34);
         py = *reinterpret_cast<const float*>(player + 0x38);
         pz = *reinterpret_cast<const float*>(player + 0x3C);
@@ -390,7 +398,13 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                     const float dy = ay - py;
                     const float dz = az - pz;
                     const float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < minDist2) minDist2 = d2;
+                    if (d2 < minDist2) {
+                        minDist2 = d2;
+                        closestX = ax; closestY = ay; closestZ = az;
+                        closestForm = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
+                    }
+                    if (d2 <= 10000.0f * 10000.0f) ++near10k;
+                    if (d2 <= 20000.0f * 20000.0f) ++near20k;
 
                     if (d2 <= radius2) {
                         ++outNear;
@@ -421,10 +435,16 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         hitExcept = true;
     }
 
-    if (outTotal > 0 && outNear == 0 && InterlockedExchange(&g_loggedScanDiag, 1) == 0) {
-        Line("[CrowdEngine] ScanDiag: total=%u lookupOk=%u near=0 player=%08X pos=(%.1f,%.1f,%.1f) minDist=%.1f except=%d",
-             outTotal, lookupOk, static_cast<uint32_t>(player), px, py, pz,
-             (minDist2 < 1.0e29f) ? std::sqrt(minDist2) : -1.0f, hitExcept ? 1 : 0);
+    const DWORD diagNow = GetTickCount();
+    if (outTotal > 0 && outNear == 0 && g_scanDiagCount < 12 &&
+        (g_lastScanDiagMs == 0 || (diagNow - g_lastScanDiagMs) >= 15000u)) {
+        g_lastScanDiagMs = diagNow;
+        ++g_scanDiagCount;
+        Line("[CrowdEngine] ScanDiag #%d: total=%u lookupOk=%u near=0 (10k=%u 20k=%u) player=%08X pos=(%.1f,%.1f,%.1f) minDist=%.1f closest=%08X(%.1f,%.1f,%.1f) except=%d",
+             g_scanDiagCount, outTotal, lookupOk, near10k, near20k,
+             static_cast<uint32_t>(player), px, py, pz,
+             (minDist2 < 1.0e29f) ? std::sqrt(minDist2) : -1.0f,
+             closestForm, closestX, closestY, closestZ, hitExcept ? 1 : 0);
     }
 }
 

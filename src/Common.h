@@ -341,4 +341,33 @@ extern bool g_longStringFixOn;
 extern bool g_longStringFixInstalled;
 extern volatile LONG64 g_longStringsFixed;
 
+
+// --- FastDecompress LE (FastDecompressLE.cpp) ---------------------------------------------------------------------
+void InstallFastDecompress();
+extern bool g_fastDecompressOn;
+extern bool g_fdHooksInstalled;
+extern volatile LONG64 g_fdZlibCalls;
+extern volatile LONG64 g_fdZlibBytesOut;
+extern volatile LONG64 g_fdZlibTicks;
+
+// --- FastTextures LE (FastTexturesLE.cpp) -------------------------------------------------------------------------
+void InstallFastTextures();
+void EnsureFastTexturesDeviceHook(void* d3d9Device);
+extern bool g_fastTexturesOn;
+extern int g_fastTexturesMipSkip;
+extern int g_fastTexturesMinEdge;
+extern volatile LONG64 g_ftTexCreated;
+extern volatile LONG64 g_ftTexLarge1k;
+extern volatile LONG64 g_ftTexLarge2k;
+extern volatile LONG64 g_ftEstVramBytes;
+extern volatile LONG64 g_ftSavedVramBytes;
+extern volatile LONG64 g_ftSkippedMips;
+
+// --- Hi-Z Engine LE (HiZEngineLE.cpp + HiZ.cpp) -------------------------------------------------------------------
+void InstallHiZEngine();
+extern bool g_hiZOn;
+extern bool g_hiZReady;
+extern volatile LONG64 g_hiZTestedCount;
+extern volatile LONG64 g_hiZCulledCount;
+
 }  // namespace ws

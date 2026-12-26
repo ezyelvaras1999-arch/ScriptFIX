@@ -149,6 +149,14 @@ DWORD WINAPI CountsLoop(void*) {
                  g_crowdFaceCurrent, g_crowdFarPhysActive,
                  g_crowdPacedFrames, g_crowdScriptGuardHits, g_longStringsFixed);
         }
+        if (g_fastTexturesOn || g_fastDecompressOn || g_hiZOn) {
+            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (%.1fMB %.0fus) hiz=%d (tested=%lld culled=%lld)",
+                 g_ftTexCreated, g_ftTexLarge1k, g_ftTexLarge2k,
+                 static_cast<double>(g_ftEstVramBytes) / (1024.0 * 1024.0), static_cast<double>(g_ftSavedVramBytes) / (1024.0 * 1024.0), g_ftSkippedMips,
+                 g_fdZlibCalls, static_cast<double>(g_fdZlibBytesOut) / (1024.0 * 1024.0),
+                 g_fdZlibTicks * g_msPerTick * 1000.0,
+                 g_hiZReady ? 1 : 0, g_hiZTestedCount, g_hiZCulledCount);
+        }
     }
 }
 
@@ -179,6 +187,9 @@ void Install() {
     InstallProfiler();
     InstallDllProfiler();
     InstallCrowdEngine();
+    InstallFastDecompress();
+    InstallFastTextures();
+    InstallHiZEngine();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
@@ -200,7 +211,10 @@ void __cdecl OnMessage(Message* msg) {
         Install();
     }
     if (msg->type == 2 || msg->type == 7) ClearLongStringPool();  // kPreLoadGame, kNewGame
-    if (msg->type == 3 || msg->type == 7) CheckWatchedSites();    // kPostLoadGame, kNewGame
+    if (msg->type == 3 || msg->type == 7) {                       // kPostLoadGame, kNewGame
+        if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
+        CheckWatchedSites();
+    }
     if (msg->type == 1) FastModeAtPostPostLoad();               // kPostPostLoad
 }
 }  // namespace

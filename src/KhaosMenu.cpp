@@ -959,38 +959,37 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
     }
 }
 
-bool FlushVerticesInScene(IDirect3DDevice9* d, int width, int height) {
-    if (g_vertices.empty()) return false;
-    IDirect3DStateBlock9* state = nullptr;
-    HRESULT hr = d->CreateStateBlock(D3DSBT_ALL, &state);
-    if (FAILED(hr) || !state) {
+static IDirect3DStateBlock9* g_cachedStateBlock = nullptr;
+static IDirect3DDevice9* g_stateBlockDev = nullptr;
+
+static IDirect3DStateBlock9* GetCachedStateBlock(IDirect3DDevice9* d) {
+    if (g_cachedStateBlock && g_stateBlockDev == d) return g_cachedStateBlock;
+    if (g_cachedStateBlock) { g_cachedStateBlock->Release(); g_cachedStateBlock = nullptr; }
+    g_stateBlockDev = d;
+    HRESULT hr = d->CreateStateBlock(D3DSBT_ALL, &g_cachedStateBlock);
+    if (FAILED(hr) || !g_cachedStateBlock) {
+        g_cachedStateBlock = nullptr;
         if (InterlockedExchange(&g_loggedStateBlockErr, 1) == 0)
             ws::Line("HUD: CreateStateBlock failed (hr=0x%08lX)", static_cast<unsigned long>(hr));
-        return false;
     }
-    hr = state->Capture();
-    if (FAILED(hr)) {
-        state->Release();
-        return false;
-    }
+    return g_cachedStateBlock;
+}
+
+bool FlushVerticesInScene(IDirect3DDevice9* d, int width, int height) {
+    if (g_vertices.empty()) return false;
+    IDirect3DStateBlock9* state = GetCachedStateBlock(d);
+    if (!state || FAILED(state->Capture())) return false;
     SetRenderStates(d, width, height);
     d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_vertices.size() / 3), g_vertices.data(), sizeof(Vertex));
     state->Apply();
-    state->Release();
     return true;
 }
 
 void FlushVertices(IDirect3DDevice9* d, int width, int height, bool quietIfInScene = false) {
     if (g_vertices.empty()) return;
-    IDirect3DStateBlock9* state = nullptr;
-    HRESULT hr = d->CreateStateBlock(D3DSBT_ALL, &state);
-    if (FAILED(hr) || !state) {
-        if (InterlockedExchange(&g_loggedStateBlockErr, 1) == 0)
-            ws::Line("HUD: CreateStateBlock failed in FlushVertices (hr=0x%08lX)", static_cast<unsigned long>(hr));
-        return;
-    }
-    if (FAILED(state->Capture())) { state->Release(); return; }
-    hr = d->BeginScene();
+    IDirect3DStateBlock9* state = GetCachedStateBlock(d);
+    if (!state || FAILED(state->Capture())) return;
+    HRESULT hr = d->BeginScene();
     const bool began = SUCCEEDED(hr);
     if (!began && !(quietIfInScene && hr == D3DERR_INVALIDCALL) && InterlockedExchange(&g_loggedBeginSceneErr, 1) == 0) {
         ws::Line("HUD: BeginScene failed in FlushVertices (hr=0x%08lX)", static_cast<unsigned long>(hr));
@@ -999,7 +998,6 @@ void FlushVertices(IDirect3DDevice9* d, int width, int height, bool quietIfInSce
     d->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(g_vertices.size() / 3), g_vertices.data(), sizeof(Vertex));
     if (began) d->EndScene();
     state->Apply();
-    state->Release();
 }
 
 void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
@@ -1433,6 +1431,7 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
             g_device = d;
         }
         EnsurePresentHook(d);
+    ws::EnsureFastTexturesDeviceHook(d);
     }
 
     SampleTelemetry();
