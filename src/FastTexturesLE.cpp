@@ -87,8 +87,8 @@ LONG64 EstimateSkippedBytes(UINT w, UINT h, UINT levels, D3DFORMAT fmt, UINT ski
         if (sw > 1) sw >>= 1;
         if (sh > 1) sh >>= 1;
     }
-    const LONG64 small = EstimateTextureBytes(sw, sh, levels - skip, fmt);
-    return full > small ? (full - small) : 0;
+    const LONG64 reduced = EstimateTextureBytes(sw, sh, levels - skip, fmt);
+    return full > reduced ? (full - reduced) : 0;
 }
 
 bool IsCompressedDxt(D3DFORMAT fmt) {

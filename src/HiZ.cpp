@@ -407,24 +407,24 @@ namespace HiZ {
     VisibleCache::VisibleCache(uint32_t slotsLog2) : slots_(new std::atomic<uint64_t>[size_t(1)<<slotsLog2]()),shift_(64-slotsLog2) {}
     bool VisibleCache::Skip(const void* object,uint32_t frame) const {
         const uint64_t h=Hash(object);
-        const uint64_t entry=slots_[h>>shift_].load(std::memory_order_relaxed);
+        const uint64_t entry=slots_[static_cast<size_t>(h>>shift_)].load(std::memory_order_relaxed);
         return static_cast<uint32_t>(entry>>32)==(static_cast<uint32_t>(h)|1u) && static_cast<int32_t>(static_cast<uint32_t>(entry)-frame)>0;
     }
     void VisibleCache::Visible(const void* object,uint32_t frame,uint32_t interval) {
         if(interval<2) return;
         const uint64_t h=Hash(object);
         const uint32_t until=frame+1u+static_cast<uint32_t>((h>>40)%interval);
-        slots_[h>>shift_].store(uint64_t(static_cast<uint32_t>(h)|1u)<<32|until,std::memory_order_relaxed);
+        slots_[static_cast<size_t>(h>>shift_)].store(uint64_t(static_cast<uint32_t>(h)|1u)<<32|until,std::memory_order_relaxed);
     }
 
     ShownFrames::ShownFrames(uint32_t slotsLog2) : slots_(new std::atomic<uint64_t>[size_t(1)<<slotsLog2]()),shift_(64-slotsLog2) {}
     void ShownFrames::Shown(const void* object,uint32_t frame) {
         const uint64_t h=Mix(object);
-        slots_[h>>shift_].store(uint64_t(static_cast<uint32_t>(h)|1u)<<32|frame,std::memory_order_relaxed);
+        slots_[static_cast<size_t>(h>>shift_)].store(uint64_t(static_cast<uint32_t>(h)|1u)<<32|frame,std::memory_order_relaxed);
     }
     uint32_t ShownFrames::Last(const void* object) const {
         const uint64_t h=Mix(object);
-        const uint64_t entry=slots_[h>>shift_].load(std::memory_order_relaxed);
+        const uint64_t entry=slots_[static_cast<size_t>(h>>shift_)].load(std::memory_order_relaxed);
         return static_cast<uint32_t>(entry>>32)==(static_cast<uint32_t>(h)|1u) ? static_cast<uint32_t>(entry) : 0u;
     }
 
