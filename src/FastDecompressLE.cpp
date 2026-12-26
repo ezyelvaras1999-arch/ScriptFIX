@@ -36,21 +36,44 @@ uint32_t ReadRvaIni(const char* ini, const char* key) {
     return static_cast<uint32_t>(rva);
 }
 
-// Find probable function start by walking backward from a code XREF looking for 0xCC padding or 55 8B EC.
-uint32_t FindPrologueBack(uintptr_t codeAddr) {
+// Find probable function start by walking backward from a code XREF (supports standard and /Oy FPO prologues).
+uint32_t FindPrologueBack(uintptr_t codeAddr, bool* outPadBoundary = nullptr) {
     const BYTE* p = reinterpret_cast<const BYTE*>(codeAddr);
-    for (size_t back = 4; back < 0x400; ++back) {
+    for (size_t back = 4; back < 0x1000; ++back) {
         const BYTE* q = p - back;
+        if (reinterpret_cast<uintptr_t>(q) <= g_exe + 0x1000) break;
         if (q[0] == 0x55 && q[1] == 0x8B && q[2] == 0xEC) {
             if (q[-1] == 0xCC || q[-1] == 0x90 || q[-1] == 0xC3) {
+                if (outPadBoundary) *outPadBoundary = (q[-1] == 0xCC);
                 return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(q) - g_exe);
             }
         }
         if (q[0] == 0x8B && q[1] == 0xFF && q[2] == 0x55 && q[3] == 0x8B && q[4] == 0xEC) {
+            if (outPadBoundary) *outPadBoundary = true;
             return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(q) - g_exe);
+        }
+        // FPO / frame-pointer-omitted function after 2+ int3/nop padding bytes
+        if (q[-1] == 0xCC && q[-2] == 0xCC) {
+            const BYTE b0 = q[0];
+            if (b0 == 0x55 || b0 == 0x53 || b0 == 0x56 || b0 == 0x57 ||
+                (b0 == 0x83 && q[1] == 0xEC) || (b0 == 0x81 && q[1] == 0xEC)) {
+                if (outPadBoundary) *outPadBoundary = true;
+                return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(q) - g_exe);
+            }
         }
     }
     return 0;
+}
+
+void LogBytesHex(const char* label, uintptr_t addr, size_t count) {
+    if (addr < g_exe + 0x1000 || addr + count >= g_imageEnd) return;
+    const BYTE* p = reinterpret_cast<const BYTE*>(addr);
+    char hex[128] = {};
+    size_t pos = 0;
+    for (size_t i = 0; i < count && pos + 4 < sizeof(hex); ++i) {
+        pos += static_cast<size_t>(snprintf(hex + pos, sizeof(hex) - pos, "%02X ", p[i]));
+    }
+    Line("[FastDecompress] %s RVA=0x%08X: %s", label, static_cast<uint32_t>(addr - g_exe), hex);
 }
 
 // Scan TESV.exe for unique zlib inflate strings and their .text XREFs so we pinpoint inflate()'s exact RVA.
@@ -99,9 +122,15 @@ void ScanZlibSignature() {
             const size_t textLimit = size > 0x00C50000 ? 0x00C50000 : size;
             for (size_t i = 0x1000; i + 4 < textLimit; ++i) {
                 if (*reinterpret_cast<const uint32_t*>(bytes + i) == va) {
-                    const uint32_t fnRva = FindPrologueBack(g_exe + i);
-                    Line("[FastDecompress] XREF to \"incorrect header check\" at RVA=0x%08X -> candidate inflate() RVA=0x%08X",
-                         static_cast<uint32_t>(i), fnRva);
+                    bool pad = false;
+                    const uint32_t fnRva = FindPrologueBack(g_exe + i, &pad);
+                    Line("[FastDecompress] XREF to \"incorrect header check\" at RVA=0x%08X -> candidate inflate() RVA=0x%08X (pad=%d)",
+                         static_cast<uint32_t>(i), fnRva, pad ? 1 : 0);
+                    if (fnRva != 0) {
+                        LogBytesHex("candidate prologue", g_exe + fnRva, 16);
+                    } else {
+                        LogBytesHex("bytes before XREF", g_exe + i - 16, 24);
+                    }
                     if (++refs >= 3) break;
                 }
             }

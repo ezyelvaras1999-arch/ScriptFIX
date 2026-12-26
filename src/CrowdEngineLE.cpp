@@ -374,12 +374,36 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         py = *reinterpret_cast<const float*>(player + 0x38);
         pz = *reinterpret_cast<const float*>(player + 0x3C);
 
-        // BSTArray<ActorHandle> at +0x40 (size +0x48) and +0x4C (size +0x54).
-        const uintptr_t lists[2] = {pl + 0x40, pl + 0x4C};
-        for (int l = 0; l < 2; ++l) {
+        // ProcessLists tArray<ActorHandle> (12 bytes each: data+0, cap+4, count+8):
+        //   +0x34 = highActorHandles (actors right next to the player in the open world!)
+        //   +0x40 = middleHighActorHandles
+        //   +0x4C = middleLowActorHandles
+        //   +0x58 = lowActorHandles (logged only in ScanDiag, not iterated)
+        const uintptr_t lists[3] = {pl + 0x34, pl + 0x40, pl + 0x4C};
+        uint32_t listSizes[4] = {};
+        uint32_t listCaps[4] = {};
+        uint32_t sameCellNear = 0;
+        const uintptr_t playerCell = *reinterpret_cast<const uintptr_t*>(player + 0x40);
+        // Check if playerCell is an interior cell (TESObjectCELL::flags at +0x2C, kCellFlag_IsInterior = 0x01 in LE)
+        const bool playerInterior = playerCell && ((*reinterpret_cast<const uint8_t*>(playerCell + 0x2C)) & 0x01u) != 0;
+
+        // Track already-seen actors across lists so nobody is double-counted
+        uintptr_t seen[512];
+        int seenCount = 0;
+
+        // Read metadata of all 4 slots for diagnostic proof
+        for (int s = 0; s < 4; ++s) {
+            const uintptr_t base = pl + 0x34 + static_cast<uintptr_t>(s) * 12u;
+            listCaps[s] = *reinterpret_cast<const uint32_t*>(base + 4);
+            listSizes[s] = *reinterpret_cast<const uint32_t*>(base + 8);
+        }
+
+        for (int l = 0; l < 3; ++l) {
             const uintptr_t arrData = *reinterpret_cast<const uintptr_t*>(lists[l]);
+            const uint32_t arrCap = *reinterpret_cast<const uint32_t*>(lists[l] + 4);
             const uint32_t arrSize = *reinterpret_cast<const uint32_t*>(lists[l] + 8);
-            if (!arrData || arrSize == 0 || arrSize > 2048) continue;
+            // Strict tArray validation so we never walk garbage memory
+            if (!arrData || arrSize == 0 || arrSize > 2048 || arrCap < arrSize || arrCap > 4096) continue;
             outTotal += arrSize;
 
             const uint32_t* handles = reinterpret_cast<const uint32_t*>(arrData);
@@ -390,7 +414,22 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                 if (!lookupFn(&h, &refr) || !refr) continue;
                 ++lookupOk;
 
-                if (refr != player) {
+                bool dup = false;
+                if (refr == player) {
+                    dup = true;
+                } else {
+                    for (int k = 0; k < seenCount; ++k) {
+                        if (seen[k] == refr) { dup = true; break; }
+                    }
+                    if (!dup && seenCount < 512) seen[seenCount++] = refr;
+                }
+
+                if (!dup) {
+                    const uintptr_t actorCell = *reinterpret_cast<const uintptr_t*>(refr + 0x40);
+                    const bool sameCell = (playerCell != 0 && actorCell == playerCell);
+                    // In interiors, ignore actors from OTHER cells that happen to share coordinates near (0,0,0)!
+                    const bool cellOk = !playerInterior || sameCell;
+
                     const float ax = *reinterpret_cast<const float*>(refr + 0x34);
                     const float ay = *reinterpret_cast<const float*>(refr + 0x38);
                     const float az = *reinterpret_cast<const float*>(refr + 0x3C);
@@ -398,32 +437,35 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                     const float dy = ay - py;
                     const float dz = az - pz;
                     const float d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < minDist2) {
-                        minDist2 = d2;
-                        closestX = ax; closestY = ay; closestZ = az;
-                        closestForm = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
-                    }
-                    if (d2 <= 10000.0f * 10000.0f) ++near10k;
-                    if (d2 <= 20000.0f * 20000.0f) ++near20k;
+                    if (cellOk) {
+                        if (d2 < minDist2) {
+                            minDist2 = d2;
+                            closestX = ax; closestY = ay; closestZ = az;
+                            closestForm = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
+                        }
+                        if (d2 <= 10000.0f * 10000.0f) ++near10k;
+                        if (d2 <= 20000.0f * 20000.0f) ++near20k;
 
-                    if (d2 <= radius2) {
-                        ++outNear;
-                        // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
-                        bool inCombat = false;
-                        void** vtbl = *reinterpret_cast<void***>(refr);
-                        if (vtbl) {
-                            using IsInCombatFn = bool(__thiscall*)(void*);
-                            auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
-                            if (fn) {
-                                inCombat = fn(reinterpret_cast<void*>(refr));
+                        if (d2 <= radius2) {
+                            ++outNear;
+                            if (sameCell) ++sameCellNear;
+                            // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
+                            bool inCombat = false;
+                            void** vtbl = *reinterpret_cast<void***>(refr);
+                            if (vtbl) {
+                                using IsInCombatFn = bool(__thiscall*)(void*);
+                                auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
+                                if (fn) {
+                                    inCombat = fn(reinterpret_cast<void*>(refr));
+                                }
                             }
+                            if (!inCombat && combatOff) {
+                                const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+                                if (cc != 0) inCombat = true;
+                            }
+                            if (inCombat) ++outCombat;
+                            TrackActorPostCombat(h, refr, inCombat, ax, ay, az, GetTickCount());
                         }
-                        if (!inCombat && combatOff) {
-                            const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
-                            if (cc != 0) inCombat = true;
-                        }
-                        if (inCombat) ++outCombat;
-                        TrackActorPostCombat(h, refr, inCombat, ax, ay, az, GetTickCount());
                     }
                 }
 
@@ -431,20 +473,25 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                 DecRefHandleSafe(refr);
             }
         }
+
+        const DWORD diagNow = GetTickCount();
+        const bool suspiciousEmpty = (outTotal > 0 && outNear == 0);
+        const bool suspiciousCrowd = (outNear >= 50);
+        if ((suspiciousEmpty || suspiciousCrowd) && g_scanDiagCount < 16 &&
+            (g_lastScanDiagMs == 0 || (diagNow - g_lastScanDiagMs) >= 15000u)) {
+            g_lastScanDiagMs = diagNow;
+            ++g_scanDiagCount;
+            Line("[CrowdEngine] ScanDiag #%d: total=%u lookupOk=%u near=%u sameCell=%u (10k=%u 20k=%u) lists=[h=%u/%u mh=%u/%u ml=%u/%u l=%u/%u] pCell=%08X(int=%d) pos=(%.1f,%.1f,%.1f) minDist=%.1f closest=%08X except=%d",
+                 g_scanDiagCount, outTotal, lookupOk, outNear, sameCellNear, near10k, near20k,
+                 listSizes[0], listCaps[0], listSizes[1], listCaps[1],
+                 listSizes[2], listCaps[2], listSizes[3], listCaps[3],
+                 static_cast<uint32_t>(playerCell), playerInterior ? 1 : 0,
+                 px, py, pz,
+                 (minDist2 < 1.0e29f) ? std::sqrt(minDist2) : -1.0f,
+                 closestForm, hitExcept ? 1 : 0);
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         hitExcept = true;
-    }
-
-    const DWORD diagNow = GetTickCount();
-    if (outTotal > 0 && outNear == 0 && g_scanDiagCount < 12 &&
-        (g_lastScanDiagMs == 0 || (diagNow - g_lastScanDiagMs) >= 15000u)) {
-        g_lastScanDiagMs = diagNow;
-        ++g_scanDiagCount;
-        Line("[CrowdEngine] ScanDiag #%d: total=%u lookupOk=%u near=0 (10k=%u 20k=%u) player=%08X pos=(%.1f,%.1f,%.1f) minDist=%.1f closest=%08X(%.1f,%.1f,%.1f) except=%d",
-             g_scanDiagCount, outTotal, lookupOk, near10k, near20k,
-             static_cast<uint32_t>(player), px, py, pz,
-             (minDist2 < 1.0e29f) ? std::sqrt(minDist2) : -1.0f,
-             closestForm, closestX, closestY, closestZ, hitExcept ? 1 : 0);
     }
 }
 
