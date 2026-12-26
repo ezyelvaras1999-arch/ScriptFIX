@@ -169,6 +169,19 @@ void GetHudRect(int screenW, int screenH, int& hx, int& hy, int& hw, int& hh) {
     float s = ws::g_hudScale;
     if (s < 0.70f) s = 0.70f;
     if (s > 1.80f) s = 1.80f;
+    if (ws::g_hudCompact) {
+        hw = static_cast<int>(236.0f * s);
+        hh = static_cast<int>(30.0f * s);
+        if (hw > screenW) hw = screenW;
+        if (hh > screenH) hh = screenH;
+        hx = ws::g_hudX < 0 ? (screenW - hw - 16) : static_cast<int>(ws::g_hudX);
+        hy = static_cast<int>(ws::g_hudY);
+        if (hx < 0) hx = 0;
+        if (hy < 0) hy = 0;
+        if (hx + hw > screenW) hx = screenW - hw;
+        if (hy + hh > screenH) hy = screenH - hh;
+        return;
+    }
     const bool showTop = ws::g_hudShowTopScripts && ws::g_profilerInstalled;
     const bool showDlls = ws::g_hudShowTopDlls && ws::g_dllProfilerInstalled;
     hw = static_cast<int>(((showTop || showDlls) ? 312.0f : 284.0f) * s);
@@ -367,6 +380,7 @@ void SetRenderStates(IDirect3DDevice9* d, int width, int height) {
     d->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
     d->SetRenderState(D3DRS_SHADEMODE, D3DSHADE_GOURAUD);
     d->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    d->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
     D3DVIEWPORT9 vp = {0, 0, static_cast<DWORD>(width), static_cast<DWORD>(height), 0.0f, 1.0f};
     d->SetViewport(&vp);
 }
@@ -835,6 +849,16 @@ void RenderHudOverlay(int screenW, int screenH, bool editing) {
         AddRect(fx + fw - 1.5f, fy, 1.5f, fh, g_colAccent);
     }
 
+    if (ws::g_hudCompact) {
+        char cbuf[96];
+        const LONG cq = ws::g_lastMsgWaiting;
+        const DWORD cCol = (cq > 10 || g_fps < 25.0f) ? g_colBad : ((cq > 0 || g_fps < 40.0f) ? g_colWarn : g_colGood);
+        _snprintf_s(cbuf, sizeof cbuf, _TRUNCATE, Tr("FPS %.0f | %.1fms | Queue %ld", "FPS %.0f | %.1fms | Fila %ld", "FPS %.0f | %.1fms | Cola %ld"),
+                    g_fps, g_frameMs, cq);
+        AddText(fx + 10.0f * s, fy + 7.0f * s, fw - 16.0f * s, cCol, cbuf, 13.0f * s);
+        return;
+    }
+
     char buf[160];
     const LONG tier = ws::g_crowdTier;
     const char* tierLbl = tier >= 2 ? "MASS" : (tier == 1 ? "MED" : "NORM");
@@ -956,7 +980,7 @@ bool FlushVerticesInScene(IDirect3DDevice9* d, int width, int height) {
     return true;
 }
 
-void FlushVertices(IDirect3DDevice9* d, int width, int height) {
+void FlushVertices(IDirect3DDevice9* d, int width, int height, bool quietIfInScene = false) {
     if (g_vertices.empty()) return;
     IDirect3DStateBlock9* state = nullptr;
     HRESULT hr = d->CreateStateBlock(D3DSBT_ALL, &state);
@@ -968,7 +992,7 @@ void FlushVertices(IDirect3DDevice9* d, int width, int height) {
     if (FAILED(state->Capture())) { state->Release(); return; }
     hr = d->BeginScene();
     const bool began = SUCCEEDED(hr);
-    if (!began && InterlockedExchange(&g_loggedBeginSceneErr, 1) == 0) {
+    if (!began && !(quietIfInScene && hr == D3DERR_INVALIDCALL) && InterlockedExchange(&g_loggedBeginSceneErr, 1) == 0) {
         ws::Line("HUD: BeginScene failed in FlushVertices (hr=0x%08lX)", static_cast<unsigned long>(hr));
     }
     SetRenderStates(d, width, height);
@@ -981,13 +1005,29 @@ void FlushVertices(IDirect3DDevice9* d, int width, int height) {
 void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
     SampleTelemetry();
     UiLock lock;
-    D3DVIEWPORT9 vp = {};
+    IDirect3DSurface9* prevRt = nullptr;
+    IDirect3DSurface9* bb = nullptr;
+    bool switchedRt = false;
     int w = g_width, h = g_height;
-    if (SUCCEEDED(d->GetViewport(&vp)) && vp.Width >= 320 && vp.Height >= 240) {
-        w = static_cast<int>(vp.Width);
-        h = static_cast<int>(vp.Height);
-        g_width = w;
-        g_height = h;
+    if (!inScene && SUCCEEDED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
+        D3DSURFACE_DESC desc = {};
+        if (SUCCEEDED(bb->GetDesc(&desc)) && desc.Width >= 320 && desc.Height >= 240) {
+            w = static_cast<int>(desc.Width);
+            h = static_cast<int>(desc.Height);
+            g_width = w;
+            g_height = h;
+        }
+        if (SUCCEEDED(d->GetRenderTarget(0, &prevRt)) && prevRt != bb) {
+            if (SUCCEEDED(d->SetRenderTarget(0, bb))) switchedRt = true;
+        }
+    } else {
+        D3DVIEWPORT9 vp = {};
+        if (SUCCEEDED(d->GetViewport(&vp)) && vp.Width >= 320 && vp.Height >= 240) {
+            w = static_cast<int>(vp.Width);
+            h = static_cast<int>(vp.Height);
+            g_width = w;
+            g_height = h;
+        }
     }
     if (w >= 320 && h >= 240 && (g_atlas || BuildAtlas(d))) {
         g_vertices.clear();
@@ -997,11 +1037,14 @@ void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
             if (FlushVerticesInScene(d, w, h) && InterlockedExchange(&g_loggedEndSceneHud, 1) == 0)
                 ws::Line("HUD: persistent overlay drawing via EndScene (%dx%d)", w, h);
         } else {
-            FlushVertices(d, w, h);
+            FlushVertices(d, w, h, true);
             if (InterlockedExchange(&g_loggedPresentHud, 1) == 0)
-                ws::Line("HUD: persistent overlay drawing via Present fallback (%dx%d)", w, h);
+                ws::Line("HUD: persistent overlay drawing via Present backbuffer (%dx%d)", w, h);
         }
     }
+    if (switchedRt && prevRt) d->SetRenderTarget(0, prevRt);
+    if (prevRt) prevRt->Release();
+    if (bb) bb->Release();
 }
 
 bool IsRenderingToBackBuffer(IDirect3DDevice9* d) {
@@ -1019,21 +1062,15 @@ bool IsRenderingToBackBuffer(IDirect3DDevice9* d) {
 }
 
 HRESULT STDMETHODCALLTYPE HookedEndScene(IDirect3DDevice9* d) {
-    if (ws::g_hudEnabled && InterlockedCompareExchange(&g_open, 0, 0) == 0 && d == g_device &&
-        InterlockedCompareExchange(&g_hudDrawnInKhaos, 0, 0) == 0) {
-        if (!IsRenderingToBackBuffer(d)) {
-            if (InterlockedExchange(&g_loggedSkippedRt, 1) == 0)
-                ws::Line("HUD: skipped intermediate render target EndScene");
-            return g_origEndScene(d);
-        }
-        DrawPersistentHud(d, true);
-        InterlockedExchange(&g_hudDrawnInKhaos, 1);
-    }
+    // Let all game/sky/post-process EndScene passes finish cleanly; draw persistent HUD in Present.
     return g_origEndScene(d);
 }
 
 HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
-    if (InterlockedExchange(&g_hudDrawnInKhaos, 0) == 0 && ws::g_hudEnabled && InterlockedCompareExchange(&g_open, 0, 0) == 0 && d == g_device) {
+    const LONG drawnInKhaos = InterlockedExchange(&g_hudDrawnInKhaos, 0);
+    const bool menuOpen = (InterlockedCompareExchange(&g_open, 0, 0) != 0);
+    if (drawnInKhaos == 0 && ws::g_hudEnabled && !ws::g_fullProfilerOpen && d == g_device &&
+        (ws::g_hudAlwaysVisible || !menuOpen)) {
         DrawPersistentHud(d, false);
     }
     return g_origPresent(d, src, dst, wnd, dirty);
@@ -1461,37 +1498,31 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
         AddText(static_cast<float>(x + 20), static_cast<float>(y + 414), 520.0f, g_colAccent,
                 Tr("Mini HUD & Preferences", "Mini HUD e Preferencias", "Mini HUD y Preferencias"), 15.0f);
 
-        AddRect(static_cast<float>(x + 18), static_cast<float>(y + 438), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 443), 380.0f, g_colText,
-                Tr("Mini HUD (Overlay)", "Monitor HUD (Overlay)", "Monitor HUD (Overlay)"), 16.0f);
-        AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 441), 68.0f, 22.0f,
-                ws::g_hudEnabled ? g_colSwitchOn : g_colSwitchOff);
-        AddText(static_cast<float>(x + pw - 96 + (ws::g_hudEnabled ? 22.0f : 18.0f)), static_cast<float>(y + 443),
-                52.0f, 0xFFFFFFFF, ws::g_hudEnabled ? "ON" : "OFF", 15.0f);
+        auto DrawHalfToggle = [&](int col, int rowY, const char* label, bool on) {
+            const float halfW = static_cast<float>((pw - 44) / 2);
+            const float rx = static_cast<float>(x + 18) + (col ? (halfW + 8.0f) : 0.0f);
+            AddRect(rx, static_cast<float>(rowY), halfW, 28.0f, g_colHeader);
+            AddText(rx + 8.0f, static_cast<float>(rowY + 5), halfW - 68.0f, g_colText, label, 13.5f);
+            AddRect(rx + halfW - 58.0f, static_cast<float>(rowY + 3), 52.0f, 22.0f, on ? g_colSwitchOn : g_colSwitchOff);
+            AddText(rx + halfW - (on ? 43.0f : 46.0f), static_cast<float>(rowY + 5), 40.0f, 0xFFFFFFFF, on ? "ON" : "OFF", 13.5f);
+        };
+        DrawHalfToggle(0, y + 438, Tr("Monitor HUD", "Monitor HUD", "Monitor HUD"), ws::g_hudEnabled);
+        DrawHalfToggle(1, y + 438, Tr("Persistent (Menus)", "Persistente (Menus)", "Persistente (Menus)"), ws::g_hudAlwaysVisible);
+        DrawHalfToggle(0, y + 470, Tr("Compact (FPS/MS/Q)", "Compacto (FPS/MS/Fila)", "Compacto (FPS/MS/Cola)"), ws::g_hudCompact);
+        DrawHalfToggle(1, y + 470, Tr("Transparent BG", "Fundo Transparente", "Fondo Transparente"), ws::g_hudTransparent);
+        DrawHalfToggle(0, y + 502, Tr("Top Scripts", "Top Scripts", "Top Scripts"), ws::g_hudShowTopScripts);
+        DrawHalfToggle(1, y + 502, Tr("Top Mods (DLL)", "Top Mods (DLL)", "Top Mods (DLL)"), ws::g_hudShowTopDlls);
 
-        AddRect(static_cast<float>(x + 18), static_cast<float>(y + 470), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 475), 380.0f, g_colText,
-                Tr("HUD: Show Top Scripts", "HUD: Mostrar Top Scripts", "HUD: Mostrar Top Scripts"), 16.0f);
-        AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 473), 68.0f, 22.0f,
-                ws::g_hudShowTopScripts ? g_colSwitchOn : g_colSwitchOff);
-        AddText(static_cast<float>(x + pw - 96 + (ws::g_hudShowTopScripts ? 22.0f : 18.0f)), static_cast<float>(y + 475),
-                52.0f, 0xFFFFFFFF, ws::g_hudShowTopScripts ? "ON" : "OFF", 15.0f);
-
-        AddRect(static_cast<float>(x + 18), static_cast<float>(y + 502), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 507), 380.0f, g_colText,
-                Tr("HUD: Show Top Mods (DLL)", "HUD: Mostrar Top Mods (DLL)", "HUD: Mostrar Top Mods (DLL)"), 16.0f);
-        AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 505), 68.0f, 22.0f,
-                ws::g_hudShowTopDlls ? g_colSwitchOn : g_colSwitchOff);
-        AddText(static_cast<float>(x + pw - 96 + (ws::g_hudShowTopDlls ? 22.0f : 18.0f)), static_cast<float>(y + 507),
-                52.0f, 0xFFFFFFFF, ws::g_hudShowTopDlls ? "ON" : "OFF", 15.0f);
-
+        char npcBuf[96];
+        _snprintf_s(npcBuf, sizeof npcBuf, _TRUNCATE,
+                    Tr("Auto-Unfreeze NPCs (post-combat): %lld", "Auto-Destravar NPCs (pos-combate): %lld", "Auto-Desbloquear NPCs (pos-combate): %lld"),
+                    ws::g_unfrozenNpcCount);
         AddRect(static_cast<float>(x + 18), static_cast<float>(y + 534), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 539), 380.0f, g_colText,
-                Tr("HUD: Transparent Background", "HUD: Fundo Transparente", "HUD: Fondo Transparente"), 16.0f);
+        AddText(static_cast<float>(x + 28), static_cast<float>(y + 539), static_cast<float>(pw - 134), g_colText, npcBuf, 15.0f);
         AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 537), 68.0f, 22.0f,
-                ws::g_hudTransparent ? g_colSwitchOn : g_colSwitchOff);
-        AddText(static_cast<float>(x + pw - 96 + (ws::g_hudTransparent ? 22.0f : 18.0f)), static_cast<float>(y + 539),
-                52.0f, 0xFFFFFFFF, ws::g_hudTransparent ? "ON" : "OFF", 15.0f);
+                ws::g_autoUnfreezeNpc ? g_colSwitchOn : g_colSwitchOff);
+        AddText(static_cast<float>(x + pw - 96 + (ws::g_autoUnfreezeNpc ? 22.0f : 18.0f)), static_cast<float>(y + 539),
+                52.0f, 0xFFFFFFFF, ws::g_autoUnfreezeNpc ? "ON" : "OFF", 15.0f);
 
         // Corner presets
         AddText(static_cast<float>(x + 24), static_cast<float>(y + 574), 80.0f, g_colText,
@@ -1584,7 +1615,7 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
     } else if (ws::g_fullProfilerOpen) {
         InterlockedExchange(&g_hudDrawnInKhaos, 1);
     }
-    FlushVertices(d, width, height);
+    FlushVertices(d, width, height, true);
 }
 
 extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp) {
@@ -1834,24 +1865,25 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                 return true;
             }
         }
-        // Monitor HUD toggle row
+        const int halfW = (pw - 44) / 2;
+        const bool rightCol = (mx >= x + 18 + halfW + 4);
         if (my >= y + 438 && my <= y + 466) {
-            ws::g_hudEnabled = !ws::g_hudEnabled;
+            if (!rightCol) ws::g_hudEnabled = !ws::g_hudEnabled;
+            else ws::g_hudAlwaysVisible = !ws::g_hudAlwaysVisible;
             return true;
         }
-        // HUD Top Scripts toggle row
         if (my >= y + 470 && my <= y + 498) {
-            ws::g_hudShowTopScripts = !ws::g_hudShowTopScripts;
+            if (!rightCol) ws::g_hudCompact = !ws::g_hudCompact;
+            else ws::g_hudTransparent = !ws::g_hudTransparent;
             return true;
         }
-        // HUD Top DLLs toggle row
         if (my >= y + 502 && my <= y + 530) {
-            ws::g_hudShowTopDlls = !ws::g_hudShowTopDlls;
+            if (!rightCol) ws::g_hudShowTopScripts = !ws::g_hudShowTopScripts;
+            else ws::g_hudShowTopDlls = !ws::g_hudShowTopDlls;
             return true;
         }
-        // HUD Transparent Background toggle row
         if (my >= y + 534 && my <= y + 562) {
-            ws::g_hudTransparent = !ws::g_hudTransparent;
+            ws::g_autoUnfreezeNpc = !ws::g_autoUnfreezeNpc;
             return true;
         }
     }

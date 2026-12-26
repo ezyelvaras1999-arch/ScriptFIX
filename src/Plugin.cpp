@@ -66,6 +66,8 @@ void LoadHudIni() {
     if (s > 1.80f) s = 1.80f;
     g_hudScale = s;
     g_hudTransparent = Ini("HudTransparent", 0) != 0;
+    g_hudAlwaysVisible = Ini("HudAlwaysVisible", 1) != 0;
+    g_hudCompact = Ini("HudCompact", 0) != 0;
     int lang = static_cast<int>(Ini("Language", 0));
     if (lang < 0 || lang > 2) lang = 0;
     g_language = lang;
@@ -111,6 +113,9 @@ void SaveIniSettings() {
     snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_hudScale));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudScale", buf, ini);
     WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTransparent", g_hudTransparent ? "1" : "0", ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudAlwaysVisible", g_hudAlwaysVisible ? "1" : "0", ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudCompact", g_hudCompact ? "1" : "0", ini);
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "AutoUnfreezeNPC", g_autoUnfreezeNpc ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_language));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "Language", buf, ini);
 

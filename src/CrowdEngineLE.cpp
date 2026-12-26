@@ -40,6 +40,8 @@ volatile LONG g_crowdFaceCurrent = 0;
 volatile LONG g_crowdFarPhysActive = 0;
 volatile LONG64 g_crowdPacedFrames = 0;
 volatile LONG64 g_crowdScriptGuardHits = 0;
+bool g_autoUnfreezeNpc = true;
+volatile LONG64 g_unfrozenNpcCount = 0;
 
 namespace {
 
@@ -229,6 +231,116 @@ inline void DecRefHandleSafe(uintptr_t refr) {
     }
 }
 
+
+// --- 4b. Post-combat frozen NPC detector & safe recovery (handle-only across frames) ---
+constexpr int kMaxTrackedPostCombat = 64;
+struct PostCombatTrack {
+    uint32_t handle;
+    bool wasInCombat;
+    bool flagged;
+    DWORD exitCombatMs;
+    DWORD lastSeenMs;
+    DWORD lastMoveMs;
+    float x, y, z;
+};
+static PostCombatTrack g_pcTrack[kMaxTrackedPostCombat] = {};
+static uintptr_t g_evalPkgRva = 0;  // Optional verified TESV.exe RVA from INI (EvaluatePackageRVA)
+
+static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat, float ax, float ay, float az, DWORD nowMs) {
+    if (!g_autoUnfreezeNpc || handle == 0 || !refr) return;
+    int slot = -1;
+    int oldest = 0;
+    DWORD oldestMs = 0xFFFFFFFFu;
+    for (int i = 0; i < kMaxTrackedPostCombat; ++i) {
+        if (g_pcTrack[i].handle == handle) {
+            slot = i;
+            break;
+        }
+        if (g_pcTrack[i].handle == 0) {
+            slot = i;
+        } else if (g_pcTrack[i].lastSeenMs < oldestMs) {
+            oldestMs = g_pcTrack[i].lastSeenMs;
+            oldest = i;
+        }
+    }
+    if (slot < 0) slot = oldest;
+    PostCombatTrack& t = g_pcTrack[slot];
+    if (t.handle != handle) {
+        if (!inCombat) return;  // only start tracking actors we actually see in combat
+        t.handle = handle;
+        t.wasInCombat = true;
+        t.flagged = false;
+        t.exitCombatMs = 0;
+        t.lastSeenMs = nowMs;
+        t.lastMoveMs = nowMs;
+        t.x = ax; t.y = ay; t.z = az;
+        return;
+    }
+
+    t.lastSeenMs = nowMs;
+    const float dx = ax - t.x, dy = ay - t.y, dz = az - t.z;
+    const float move2 = dx * dx + dy * dy + dz * dz;
+    if (move2 > 36.0f) {  // moved > 6 units
+        t.x = ax; t.y = ay; t.z = az;
+        t.lastMoveMs = nowMs;
+        if (!inCombat) {
+            // Actor moved freely after combat — no longer frozen!
+            t.handle = 0;
+            t.wasInCombat = false;
+            t.flagged = false;
+            return;
+        }
+    }
+
+    if (inCombat) {
+        t.wasInCombat = true;
+        t.exitCombatMs = 0;
+        t.flagged = false;
+        return;
+    }
+
+    // Transition: just left combat
+    if (t.wasInCombat && t.exitCombatMs == 0) {
+        t.exitCombatMs = nowMs;
+        t.lastMoveMs = nowMs;
+        t.x = ax; t.y = ay; t.z = az;
+        return;
+    }
+
+    // Expire tracking after 45s out of combat
+    if (t.exitCombatMs != 0 && (nowMs - t.exitCombatMs) > 45000u) {
+        t.handle = 0;
+        return;
+    }
+
+    // Stationary for >= 3500ms after leaving combat -> check if stuck
+    if (!t.flagged && t.exitCombatMs != 0 && (nowMs - t.lastMoveMs) >= 3500u) {
+        const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
+        const uint16_t procOff = g_off.process ? g_off.process : 0x88;
+        const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+        const uintptr_t proc = *reinterpret_cast<const uintptr_t*>(refr + procOff);
+        const uint32_t formId = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
+        const uint32_t actorState = *reinterpret_cast<const uint32_t*>(refr + 0x68);
+        // Only act/log if actor still has a live process and isn't obviously dead (dead bit in ActorState is high bits; we skip if proc==0)
+        if (proc != 0 && cc != 0) {
+            t.flagged = true;
+            const LONG64 cnt = InterlockedIncrement64(&g_unfrozenNpcCount);
+            if (g_evalPkgRva != 0) {
+                using EvalPkgFn = void(__thiscall*)(void*, bool, bool);
+                auto evalFn = reinterpret_cast<EvalPkgFn>(g_exe + g_evalPkgRva);
+                evalFn(reinterpret_cast<void*>(refr), false, false);
+                Line("[AutoUnfreeze] Dispatched EvaluatePackage to stuck NPC form=%08X h=%08X cc=%08X state=%08X stuckMs=%lu (total=%lld)",
+                     formId, handle, static_cast<uint32_t>(cc), actorState,
+                     static_cast<unsigned long>(nowMs - t.lastMoveMs), cnt);
+            } else {
+                Line("[AutoUnfreeze] Detected post-combat stuck NPC form=%08X h=%08X cc=%08X proc=%08X state=%08X stuckMs=%lu (set EvaluatePackageRVA in INI to auto-reset)",
+                     formId, handle, static_cast<uint32_t>(cc), static_cast<uint32_t>(proc), actorState,
+                     static_cast<unsigned long>(nowMs - t.lastMoveMs), cnt);
+            }
+        }
+    }
+}
+
 void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, uint32_t& outTotal) {
     outNear = 0;
     outCombat = 0;
@@ -297,6 +409,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                             if (cc != 0) inCombat = true;
                         }
                         if (inCombat) ++outCombat;
+                        TrackActorPostCombat(h, refr, inCombat, ax, ay, az, GetTickCount());
                     }
                 }
 
@@ -490,6 +603,20 @@ void InstallCrowdEngine() {
     g_crowdAIBudgetOn = Ini("AIBudget", 1) != 0;
     g_crowdAlwaysOptimize = Ini("CrowdAlwaysOptimize", 1) != 0;
     g_crowdRadius = IniFloat("CrowdRadius", 5000.0f);
+    g_autoUnfreezeNpc = Ini("AutoUnfreezeNPC", 1) != 0;
+    {
+        char iniPath[MAX_PATH] = {}, rvaBuf[64] = {};
+        snprintf(iniPath, sizeof iniPath, "%sScriptLatencyFixLE.ini", g_dir);
+        GetPrivateProfileStringA("ScriptLatencyFixLE", "EvaluatePackageRVA", "", rvaBuf, sizeof rvaBuf, iniPath);
+        if (rvaBuf[0]) {
+            char* end = nullptr;
+            const unsigned long rva = strtoul(rvaBuf, &end, 16);
+            if (end != rvaBuf && rva > 0x1000 && rva < (g_imageEnd - g_exe)) {
+                g_evalPkgRva = static_cast<uintptr_t>(rva);
+                Line("[AutoUnfreeze] Optional EvaluatePackageRVA=0x%08lX loaded", rva);
+            }
+        }
+    }
 
     if (!g_crowdEngineOn) {
         Line("[CrowdEngine] disabled in INI");

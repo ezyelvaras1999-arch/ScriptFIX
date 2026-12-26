@@ -258,6 +258,8 @@ inline volatile int g_hudX = -1;
 inline volatile int g_hudY = 16;
 inline volatile float g_hudScale = 1.0f;
 inline volatile bool g_hudTransparent = false;
+inline volatile bool g_hudAlwaysVisible = true;
+inline volatile bool g_hudCompact = false;
 inline volatile int g_language = 0;  // 0=ENG (base), 1=PT-BR, 2=ES
 inline volatile bool g_fullProfilerOpen = false;
 inline volatile bool g_logPaused = false;
@@ -328,6 +330,8 @@ extern volatile LONG g_crowdFaceCurrent;
 extern volatile LONG g_crowdFarPhysActive;
 extern volatile LONG64 g_crowdPacedFrames;
 extern volatile LONG64 g_crowdScriptGuardHits;
+extern bool g_autoUnfreezeNpc;
+extern volatile LONG64 g_unfrozenNpcCount;
 
 
 // --- Papyrus Long String Fix (LongStringFix.cpp) ------------------------------------------------------------------
