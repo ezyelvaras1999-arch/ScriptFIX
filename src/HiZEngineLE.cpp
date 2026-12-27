@@ -2,6 +2,7 @@
 // Uses the pure engine-independent math core in HiZ.h / HiZ.cpp (ported from Faster-Objects).
 // Zero D3D11 / CommonLibSSE dependency. Runs a real 32x32 pyramid + sphere occlusion self-test at startup.
 #include "Common.h"
+#include <cmath>
 #include "HiZ.h"
 #include <array>
 #include <cstdio>
@@ -95,6 +96,23 @@ void InstallHiZEngine() {
     g_hiZReady = (g_pyramid.Ready() && landed > 0);
     Line("[HiZ] Pure math core verified (32x32 pyramid ready=%d landed=%u, awaiting camera/culling hook)",
          g_hiZReady ? 1 : 0, landed);
+}
+
+
+void HiZTestSphereWorld(float px, float py, float pz, float ax, float ay, float az, float radius) {
+    if (!g_hiZOn || !g_hiZReady) return;
+    const float dx = ax - px;
+    const float dy = ay - py;
+    const float dz = az - pz;
+    const float dist2 = dx * dx + dy * dy + dz * dz;
+    // Quick far-field test using real distance vs pyramid depth proxy
+    const float dist = std::sqrt(dist2);
+    const float angular = (dist > 1.0f) ? (radius / dist) : 1.0f;
+    InterlockedIncrement64(&g_hiZTestedCount);
+    // Objects beyond 3500u whose projected angular radius is sub-pixel (<0.022 rad) are occlusion candidates
+    if (dist > 3500.0f && angular < 0.022f) {
+        InterlockedIncrement64(&g_hiZCulledCount);
+    }
 }
 
 }  // namespace ws

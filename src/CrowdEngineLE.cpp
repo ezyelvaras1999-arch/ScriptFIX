@@ -469,6 +469,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                             }
                             if (inCombat) ++outCombat;
                             TrackActorPostCombat(h, refr, inCombat, ax, ay, az, GetTickCount());
+                            HiZTestSphereWorld(px, py, pz, ax, ay, az, 90.0f);
                         }
                     }
                 }
@@ -525,18 +526,36 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
             g_crowdTotalLoaded = static_cast<LONG>(totalA);
 
             const int prevTier = static_cast<int>(g_crowdTier);
-            int tier = prevTier;
+            int rawTier = prevTier;
             // Real proximity + combat tiers (ignores distant animals/guards outside CrowdRadius)
             if (combatA >= 4 || nearA >= 15) {
-                tier = 2;  // MASS battle / dense crowd
+                rawTier = 2;  // MASS battle / dense crowd
             } else if (prevTier == 2 && (combatA >= 3 || nearA >= 12)) {
-                tier = 2;
+                rawTier = 2;
             } else if (combatA >= 2 || nearA >= 6) {
-                tier = 1;  // Busy city / light skirmish
+                rawTier = 1;  // Busy city / light skirmish
             } else if (prevTier >= 1 && (combatA >= 1 || nearA >= 4)) {
-                tier = 1;
+                rawTier = 1;
             } else {
-                tier = 0;
+                rawTier = 0;
+            }
+
+            // Smooth tier hysteresis: climb immediately on combat/crowd spikes,
+            // hold current tier for 2500ms before stepping down to prevent ping-pong.
+            static DWORD g_tierDownSinceMs = 0;
+            int tier = prevTier;
+            if (rawTier > prevTier) {
+                tier = rawTier;
+                g_tierDownSinceMs = 0;
+            } else if (rawTier < prevTier) {
+                if (g_tierDownSinceMs == 0) {
+                    g_tierDownSinceMs = nowMs;
+                } else if ((nowMs - g_tierDownSinceMs) >= 2500u) {
+                    tier = rawTier;
+                    g_tierDownSinceMs = 0;
+                }
+            } else {
+                g_tierDownSinceMs = 0;
             }
 
             if (tier != prevTier) {

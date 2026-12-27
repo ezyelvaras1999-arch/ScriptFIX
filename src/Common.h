@@ -365,6 +365,7 @@ extern volatile LONG64 g_ftSkippedMips;
 
 // --- Hi-Z Engine LE (HiZEngineLE.cpp + HiZ.cpp) -------------------------------------------------------------------
 void InstallHiZEngine();
+void HiZTestSphereWorld(float px, float py, float pz, float ax, float ay, float az, float radius);
 extern bool g_hiZOn;
 extern bool g_hiZReady;
 extern volatile LONG64 g_hiZTestedCount;

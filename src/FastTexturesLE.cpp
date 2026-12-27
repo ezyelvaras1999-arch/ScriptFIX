@@ -1,18 +1,19 @@
-// FastTexturesLE.cpp — Direct3D 9 texture VRAM/mip optimizer & telemetry for Skyrim LE (x86).
-// Adapts DownscalerRules exclusion concepts from Faster-Textures to native D3D9:
-// Uses official IDirect3DTexture9::SetLOD() on D3DPOOL_MANAGED compressed DXT textures ONLY.
-// This keeps LockRect(0) 100% safe (zero buffer overflow risk) while cutting VRAM footprint by
-// ~75% (MipSkip=1) to ~94% (MipSkip=2) on large textures — critical inside 32-bit TESV.exe.
+// FastTexturesLE.cpp — Safe D3D9 VRAM optimizer for Skyrim LE (1.9.32.0, x86).
+// Supports BOTH:
+//   1) D3DPOOL_MANAGED compressed DXT1-DXT5 via official IDirect3DTexture9::SetLOD()
+//   2) D3DPOOL_DEFAULT (Usage=0) compressed DXT1-DXT5 1K/2K/4K/8K via CreateTexture (vtable[23]) +
+//      UpdateTexture (vtable[31]) using a temporary SYSTEMMEM staging texture (100% D3D9-legal;
+//      D3DPOOL_DEFAULT+Usage=0 textures can never be locked by the game).
 #include "Common.h"
 #include <d3d9.h>
-#include <cstdio>
+#include <cstring>
+#include <unordered_map>
 
 namespace ws {
 
 bool g_fastTexturesOn = true;
-int g_fastTexturesMipSkip = 0;   // 0 = telemetry only (default safe), 1..2 = SetLOD on large DXT textures
+int g_fastTexturesMipSkip = 1;
 int g_fastTexturesMinEdge = 1024;
-
 volatile LONG64 g_ftTexCreated = 0;
 volatile LONG64 g_ftTexLarge1k = 0;
 volatile LONG64 g_ftTexLarge2k = 0;
@@ -23,48 +24,39 @@ volatile LONG64 g_ftSkippedMips = 0;
 namespace {
 
 using CreateTextureFn = HRESULT(STDMETHODCALLTYPE*)(
-    IDirect3DDevice9* dev,
-    UINT Width,
-    UINT Height,
-    UINT Levels,
-    DWORD Usage,
-    D3DFORMAT Format,
-    D3DPOOL Pool,
-    IDirect3DTexture9** ppTexture,
-    HANDLE* pSharedHandle);
+    IDirect3DDevice9*, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DTexture9**, HANDLE*);
+using UpdateTextureFn = HRESULT(STDMETHODCALLTYPE*)(
+    IDirect3DDevice9*, IDirect3DBaseTexture9*, IDirect3DBaseTexture9*);
 
 CreateTextureFn g_origCreateTexture = nullptr;
-void** g_createTexSlot = nullptr;
+UpdateTextureFn g_origUpdateTexture = nullptr;
 IDirect3DDevice9* g_ftDevice = nullptr;
 
+struct DownscaleInfo {
+    UINT skip;
+    UINT dstW;
+    UINT dstH;
+    UINT dstLevels;
+    D3DFORMAT fmt;
+};
+
+SRWLOCK g_ftMapLock = SRWLOCK_INIT;
+std::unordered_map<IDirect3DBaseTexture9*, DownscaleInfo> g_downscaledDst;
+
 LONG64 EstimateTextureBytes(UINT w, UINT h, UINT levels, D3DFORMAT fmt) {
-    if (w == 0 || h == 0) return 0;
-    UINT bppNum = 4, bppDen = 1;
+    LONG64 bppNum = 4, bppDen = 1;
     switch (fmt) {
-        case D3DFMT_DXT1: bppNum = 1; bppDen = 2; break;       // 0.5 B/px
+        case D3DFMT_DXT1: bppNum = 1; bppDen = 2; break;
         case D3DFMT_DXT2:
         case D3DFMT_DXT3:
         case D3DFMT_DXT4:
-        case D3DFMT_DXT5: bppNum = 1; bppDen = 1; break;       // 1.0 B/px
+        case D3DFMT_DXT5: bppNum = 1; bppDen = 1; break;
         case D3DFMT_R5G6B5:
-        case D3DFMT_X1R5G5B5:
         case D3DFMT_A1R5G5B5:
-        case D3DFMT_A4R4G4B4:
-        case D3DFMT_D16: bppNum = 2; bppDen = 1; break;
-        case D3DFMT_R8G8B8: bppNum = 3; bppDen = 1; break;
-        case D3DFMT_A8B8G8R8:
-        case D3DFMT_A8R8G8B8:
-        case D3DFMT_X8R8G8B8:
-        case D3DFMT_D24S8:
-        case D3DFMT_D24X8:
-        case D3DFMT_R32F: bppNum = 4; bppDen = 1; break;
-        case D3DFMT_A16B16G16R16F: bppNum = 8; bppDen = 1; break;
-        case D3DFMT_A32B32G32R32F: bppNum = 16; bppDen = 1; break;
-        case D3DFMT_L8:
-        case D3DFMT_A8: bppNum = 1; bppDen = 1; break;
-        default: break;
+        case D3DFMT_X1R5G5B5:
+        case D3DFMT_A4R4G4B4: bppNum = 2; bppDen = 1; break;
+        default: bppNum = 4; bppDen = 1; break;
     }
-
     LONG64 total = 0;
     UINT curW = w, curH = h;
     const UINT maxLevels = (levels == 0) ? 16u : levels;
@@ -96,6 +88,18 @@ bool IsCompressedDxt(D3DFORMAT fmt) {
            fmt == D3DFMT_DXT4 || fmt == D3DFMT_DXT5;
 }
 
+UINT ComputeRowCountDxt(UINT h) {
+    UINT blocksY = (h + 3u) / 4u;
+    return blocksY > 0 ? blocksY : 1u;
+}
+
+UINT ComputeDxtRowBytes(UINT w, D3DFORMAT fmt) {
+    UINT blocksX = (w + 3u) / 4u;
+    if (blocksX == 0) blocksX = 1u;
+    const UINT blockBytes = (fmt == D3DFMT_DXT1) ? 8u : 16u;
+    return blocksX * blockBytes;
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateTexture(
     IDirect3DDevice9* dev,
     UINT Width,
@@ -106,12 +110,48 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
     D3DPOOL Pool,
     IDirect3DTexture9** ppTexture,
     HANDLE* pSharedHandle) {
+    const bool isRtOrDs = (Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC)) != 0;
+    const UINT maxEdge = Width > Height ? Width : Height;
+
+    // Path A: D3DPOOL_DEFAULT, Usage=0, compressed DXT >= MinEdge (4K/8K/2K/1K)
+    // Shrink BEFORE creating the GPU texture, then feed shifted mips inside HookUpdateTexture!
+    if (g_fastTexturesOn && dev == g_ftDevice && !isRtOrDs && Usage == 0 &&
+        Pool == D3DPOOL_DEFAULT && IsCompressedDxt(Format) &&
+        g_fastTexturesMipSkip > 0 && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) &&
+        (Levels == 0u || Levels >= 5u) && ppTexture) {
+        const UINT skipMax = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
+        UINT skip = 0;
+        UINT nw = Width, nh = Height;
+        UINT testEdge = maxEdge;
+        while (skip < skipMax && testEdge >= 1024u) {
+            nw = (nw > 4u) ? (nw >> 1) : 4u;
+            nh = (nh > 4u) ? (nh >> 1) : 4u;
+            testEdge >>= 1;
+            ++skip;
+        }
+        const UINT nLevels = (Levels == 0u) ? 0u : ((Levels > skip) ? (Levels - skip) : 1u);
+        if (skip > 0 && (Levels == 0u || nLevels >= 4u)) {
+            const HRESULT hr = g_origCreateTexture(dev, nw, nh, nLevels, Usage, Format, Pool, ppTexture, pSharedHandle);
+            if (SUCCEEDED(hr) && *ppTexture) {
+                const UINT realDstLevels = (*ppTexture)->GetLevelCount();
+                const UINT realOrigLevels = realDstLevels + skip;
+                AcquireSRWLockExclusive(&g_ftMapLock);
+                g_downscaledDst[*ppTexture] = DownscaleInfo{skip, nw, nh, realDstLevels, Format};
+                ReleaseSRWLockExclusive(&g_ftMapLock);
+                InterlockedIncrement64(&g_ftTexCreated);
+                if (maxEdge >= 2048u) InterlockedIncrement64(&g_ftTexLarge2k);
+                else if (maxEdge >= 1024u) InterlockedIncrement64(&g_ftTexLarge1k);
+                InterlockedAdd64(&g_ftEstVramBytes, EstimateTextureBytes(Width, Height, realOrigLevels, Format));
+                InterlockedIncrement64(&g_ftSkippedMips);
+                InterlockedAdd64(&g_ftSavedVramBytes, EstimateSkippedBytes(Width, Height, realOrigLevels, Format, skip));
+                return hr;
+            }
+        }
+    }
+
     const HRESULT hr = g_origCreateTexture(dev, Width, Height, Levels, Usage, Format, Pool, ppTexture, pSharedHandle);
     if (FAILED(hr) || !g_fastTexturesOn || dev != g_ftDevice) return hr;
 
-    // Never touch render targets, depth/stencil surfaces, or dynamic UI/font textures.
-    const bool isRtOrDs = (Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC)) != 0;
-    const UINT maxEdge = Width > Height ? Width : Height;
     InterlockedIncrement64(&g_ftTexCreated);
     if (!isRtOrDs) {
         if (maxEdge >= 2048u) InterlockedIncrement64(&g_ftTexLarge2k);
@@ -119,22 +159,12 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
         InterlockedAdd64(&g_ftEstVramBytes, EstimateTextureBytes(Width, Height, Levels, Format));
     }
 
-    // Log first 6 large (1K+) texture descriptors once so we know exact Pool/Levels/Format in Skyrim LE
-    static volatile LONG g_ftSampleCount = 0;
-    if (!isRtOrDs && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) && ppTexture && *ppTexture) {
-        const LONG sampleIdx = InterlockedIncrement(&g_ftSampleCount);
+    // Path B: D3DPOOL_MANAGED compressed DXT >= MinEdge via official SetLOD()
+    if (!isRtOrDs && Pool == D3DPOOL_MANAGED && IsCompressedDxt(Format) &&
+        g_fastTexturesMipSkip > 0 && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) &&
+        ppTexture && *ppTexture) {
         const UINT realLevels = (*ppTexture)->GetLevelCount();
-        if (sampleIdx <= 6) {
-            Line("[FastTextures] Sample #%ld: %ux%u inLevels=%u realLevels=%u fmt=0x%08X pool=%u usage=0x%X dxt=%d",
-                 sampleIdx, Width, Height, Levels, realLevels, static_cast<UINT>(Format),
-                 static_cast<UINT>(Pool), static_cast<UINT>(Usage), IsCompressedDxt(Format) ? 1 : 0);
-        }
-
-        // Safe VRAM optimization: official D3D9 SetLOD() ONLY on D3DPOOL_MANAGED compressed mipmapped textures
-        // >= MinEdge (skips UI/HUD/fonts/uncompressed overlays automatically, keeps LockRect(0) 100% safe).
-        // Use realLevels from GetLevelCount() because Skyrim often passes Levels=0 (full mip chain).
-        if (Pool == D3DPOOL_MANAGED && IsCompressedDxt(Format) &&
-            realLevels >= 5u && g_fastTexturesMipSkip > 0) {
+        if (realLevels >= 5u) {
             const UINT skip = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
             UINT safeSkip = 0;
             UINT testEdge = maxEdge;
@@ -152,16 +182,92 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
     return hr;
 }
 
+HRESULT STDMETHODCALLTYPE HookUpdateTexture(
+    IDirect3DDevice9* dev,
+    IDirect3DBaseTexture9* pSourceTexture,
+    IDirect3DBaseTexture9* pDestinationTexture) {
+    if (!g_fastTexturesOn || dev != g_ftDevice || !pSourceTexture || !pDestinationTexture) {
+        return g_origUpdateTexture(dev, pSourceTexture, pDestinationTexture);
+    }
+
+    DownscaleInfo info{};
+    bool found = false;
+    AcquireSRWLockShared(&g_ftMapLock);
+    auto it = g_downscaledDst.find(pDestinationTexture);
+    if (it != g_downscaledDst.end()) {
+        info = it->second;
+        found = true;
+    }
+    ReleaseSRWLockShared(&g_ftMapLock);
+
+    if (!found) {
+        return g_origUpdateTexture(dev, pSourceTexture, pDestinationTexture);
+    }
+
+    // Remove entry once copied (one-shot staging upload)
+    AcquireSRWLockExclusive(&g_ftMapLock);
+    g_downscaledDst.erase(pDestinationTexture);
+    ReleaseSRWLockExclusive(&g_ftMapLock);
+
+    IDirect3DTexture9* srcTex = nullptr;
+    if (FAILED(pSourceTexture->QueryInterface(IID_IDirect3DTexture9, reinterpret_cast<void**>(&srcTex))) || !srcTex) {
+        return g_origUpdateTexture(dev, pSourceTexture, pDestinationTexture);
+    }
+
+    IDirect3DTexture9* tmpSys = nullptr;
+    HRESULT hr = g_origCreateTexture(dev, info.dstW, info.dstH, info.dstLevels, 0, info.fmt, D3DPOOL_SYSTEMMEM, &tmpSys, nullptr);
+    if (FAILED(hr) || !tmpSys) {
+        srcTex->Release();
+        return g_origUpdateTexture(dev, pSourceTexture, pDestinationTexture);
+    }
+
+    const UINT srcLevels = srcTex->GetLevelCount();
+    const UINT copyLevels = (srcLevels > info.skip && (srcLevels - info.skip) < info.dstLevels)
+                                ? (srcLevels - info.skip)
+                                : info.dstLevels;
+    bool copyOk = true;
+    for (UINT lvl = 0; lvl < copyLevels; ++lvl) {
+        D3DSURFACE_DESC sdesc{};
+        if (FAILED(srcTex->GetLevelDesc(lvl + info.skip, &sdesc))) { copyOk = false; break; }
+        D3DLOCKED_RECT slr{}, dlr{};
+        if (FAILED(srcTex->LockRect(lvl + info.skip, &slr, nullptr, D3DLOCK_READONLY))) { copyOk = false; break; }
+        if (FAILED(tmpSys->LockRect(lvl, &dlr, nullptr, 0))) {
+            srcTex->UnlockRect(lvl + info.skip);
+            copyOk = false;
+            break;
+        }
+        const UINT rows = ComputeRowCountDxt(sdesc.Height);
+        const UINT rowBytes = ComputeDxtRowBytes(sdesc.Width, info.fmt);
+        const uint8_t* sp = static_cast<const uint8_t*>(slr.pBits);
+        uint8_t* dp = static_cast<uint8_t*>(dlr.pBits);
+        const UINT copyPitch = (rowBytes <= static_cast<UINT>(slr.Pitch) && rowBytes <= static_cast<UINT>(dlr.Pitch))
+                                   ? rowBytes
+                                   : static_cast<UINT>(slr.Pitch < dlr.Pitch ? slr.Pitch : dlr.Pitch);
+        for (UINT r = 0; r < rows; ++r) {
+            memcpy(dp + r * dlr.Pitch, sp + r * slr.Pitch, copyPitch);
+        }
+        tmpSys->UnlockRect(lvl);
+        srcTex->UnlockRect(lvl + info.skip);
+    }
+
+    srcTex->Release();
+    if (copyOk) {
+        hr = g_origUpdateTexture(dev, tmpSys, pDestinationTexture);
+    }
+    tmpSys->Release();
+    return hr;
+}
+
 }  // namespace
 
 void InstallFastTextures() {
     g_fastTexturesOn = Ini("FastTextures", 1) != 0;
-    g_fastTexturesMipSkip = static_cast<int>(Ini("FastTexturesMipSkip", 0));
+    g_fastTexturesMipSkip = static_cast<int>(Ini("FastTexturesMipSkip", 1));
     if (g_fastTexturesMipSkip < 0) g_fastTexturesMipSkip = 0;
     if (g_fastTexturesMipSkip > 2) g_fastTexturesMipSkip = 2;
     g_fastTexturesMinEdge = static_cast<int>(Ini("FastTexturesMinEdge", 1024));
-    if (g_fastTexturesMinEdge < 512) g_fastTexturesMinEdge = 512;
-    Line("[FastTextures] Ready (on=%d, mipSkip=%d, minEdge=%d; SetLOD safe mode for D3DPOOL_MANAGED DXT)",
+    if (g_fastTexturesMinEdge < 1024) g_fastTexturesMinEdge = 1024;
+    Line("[FastTextures] Ready (on=%d, mipSkip=%d, minEdge=%d; DXT SetLOD + DEFAULT/UpdateTexture downscaler)",
          g_fastTexturesOn ? 1 : 0, g_fastTexturesMipSkip, g_fastTexturesMinEdge);
 }
 
@@ -170,16 +276,21 @@ void EnsureFastTexturesDeviceHook(void* d3d9Device) {
     auto* dev = static_cast<IDirect3DDevice9*>(d3d9Device);
     void** vtable = *reinterpret_cast<void***>(dev);
     if (!vtable) return;
-    void** slot23 = &vtable[23];  // IDirect3DDevice9::CreateTexture
     DWORD old = 0;
+    void** slot23 = &vtable[23];  // IDirect3DDevice9::CreateTexture
+    void** slot31 = &vtable[31];  // IDirect3DDevice9::UpdateTexture
     if (VirtualProtect(slot23, sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
         g_ftDevice = dev;
         g_origCreateTexture = reinterpret_cast<CreateTextureFn>(*slot23);
         *slot23 = reinterpret_cast<void*>(&HookCreateTexture);
-        g_createTexSlot = slot23;
         VirtualProtect(slot23, sizeof(void*), old, &old);
-        Line("[FastTextures] IDirect3DDevice9::CreateTexture hooked (vtable[23])");
     }
+    if (VirtualProtect(slot31, sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {
+        g_origUpdateTexture = reinterpret_cast<UpdateTextureFn>(*slot31);
+        *slot31 = reinterpret_cast<void*>(&HookUpdateTexture);
+        VirtualProtect(slot31, sizeof(void*), old, &old);
+    }
+    Line("[FastTextures] Hooked CreateTexture (vtable[23]) + UpdateTexture (vtable[31])");
 }
 
 }  // namespace ws

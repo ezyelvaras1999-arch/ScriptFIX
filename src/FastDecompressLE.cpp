@@ -19,7 +19,8 @@ namespace {
 inline void PrefetchSource(const void* addr, size_t bytes) {
     if (!addr || bytes == 0) return;
     const char* p = static_cast<const char*>(addr);
-    const size_t cap = bytes > 32768u ? 32768u : bytes;
+    if (bytes < 4096u) return;  // avoid L1 pollution on tiny blocks
+    const size_t cap = bytes > 16384u ? 16384u : bytes;
     const char* end = p + cap;
     for (; p < end; p += 64) {
         _mm_prefetch(p, _MM_HINT_T0);
