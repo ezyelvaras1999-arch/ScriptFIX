@@ -162,10 +162,21 @@ void UpdateFastShadows(int crowdTier, float fps) {
         return;
     }
 
-    // Decide desired tier from CrowdEngine tier + live FPS.
+    // Decide desired tier from CrowdEngine tier + live FPS with wide hysteresis deadband.
+    // Escalate immediately on drops; recover slowly only after 5.0s sustained headroom.
     int desired = crowdTier;
-    if (fps > 1.0f && fps < 22.0f && desired < 2) desired = 2;
-    else if (fps >= 22.0f && fps < 28.0f && desired < 1) desired = 1;
+    if (g_appliedTier >= 2) {
+        // Stay in MASS until FPS recovers to >= 25 (wide gap vs < 20 drop threshold).
+        if (fps > 1.0f && fps < 25.0f && desired < 2) desired = 2;
+        else if (fps >= 25.0f && fps < 32.0f && desired < 1) desired = 1;
+    } else if (g_appliedTier == 1) {
+        if (fps > 1.0f && fps < 20.0f && desired < 2) desired = 2;
+        // Stay in MED until FPS recovers to >= 32 (wide gap vs < 26 entry threshold).
+        else if (fps >= 20.0f && fps < 32.0f && desired < 1) desired = 1;
+    } else {
+        if (fps > 1.0f && fps < 20.0f && desired < 2) desired = 2;
+        else if (fps >= 20.0f && fps < 26.0f && desired < 1) desired = 1;
+    }
 
     if (desired > g_appliedTier) {
         // Escalate immediately when load spikes.
@@ -173,11 +184,11 @@ void UpdateFastShadows(int crowdTier, float fps) {
         g_lastTierChangeMs = nowMs;
         ApplyTierValues(desired);
     } else if (desired < g_appliedTier) {
-        // Hysteresis: wait 2.5s of lower load before restoring shadows upward (no flicker).
+        // Hysteresis: wait 5.0s of sustained headroom before restoring shadows upward.
         if (g_pendingTier != desired) {
             g_pendingTier = desired;
             g_lastTierChangeMs = nowMs;
-        } else if ((nowMs - g_lastTierChangeMs) >= 2500u) {
+        } else if ((nowMs - g_lastTierChangeMs) >= 5000u) {
             g_lastTierChangeMs = nowMs;
             ApplyTierValues(desired);
         }

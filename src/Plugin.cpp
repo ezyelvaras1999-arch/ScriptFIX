@@ -119,11 +119,30 @@ void SaveIniSettings() {
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_language));
     WritePrivateProfileStringA("ScriptLatencyFixLE", "Language", buf, ini);
 
+    WritePrivateProfileStringA("ScriptLatencyFixLE", "NoWaitPromotion", g_noWaitOn ? "1" : "0", ini);
     Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d GCBugFix=%d ArrayCreateCap=%d SafeIntDiv=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
          g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0,
          static_cast<double>(g_maxExtraBudgetMs), g_errSkipOn ? 1 : 0,
          g_gcFixOn ? 1 : 0, g_arrayCapOn ? 1 : 0, g_safeIntDivOn ? 1 : 0,
          g_hudEnabled ? 1 : 0, static_cast<int>(g_hudX), static_cast<int>(g_hudY), static_cast<double>(g_hudScale));
+}
+
+namespace {
+volatile LONG g_iniDirty = 0;
+volatile DWORD g_iniDirtyTickMs = 0;
+}  // namespace
+
+void MarkIniDirty() {
+    g_iniDirtyTickMs = GetTickCount();
+    InterlockedExchange(&g_iniDirty, 1);
+}
+
+void FlushIniIfDirty(bool force) {
+    if (!g_iniDirty) return;
+    if (!force && (GetTickCount() - g_iniDirtyTickMs) < 1500u) return;
+    if (InterlockedCompareExchange(&g_iniDirty, 0, 1) == 1) {
+        SaveIniSettings();
+    }
 }
 
 namespace {
@@ -150,13 +169,13 @@ DWORD WINAPI CountsLoop(void*) {
                  g_crowdPacedFrames, g_crowdScriptGuardHits, g_longStringsFixed);
         }
         if (g_fastTexturesOn || g_fastDecompressOn || g_hiZOn) {
-            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (%.1fMB %.0fus) hiz=%d (tested=%lld culled=%lld) fl=%d (hits=%lld miss=%lld reb=%lld inv=%lld) shd=%d (tier=%ld dist=%.0f blur=%d grass=%d)",
+            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (%.1fMB %.0fus) hiz=%d (tested=%lld culled=%lld) fl=%d (hits=%lld miss=%lld reb=%lld inv=%lld) shd=%d (tier=%ld dist=%.0f blur=%d grass=%d) nw=%d(%u)",
                  g_ftTexCreated, g_ftTexLarge1k, g_ftTexLarge2k,
                  static_cast<double>(g_ftEstVramBytes) / (1024.0 * 1024.0), static_cast<double>(g_ftSavedVramBytes) / (1024.0 * 1024.0), g_ftSkippedMips,
                  g_fdZlibCalls, static_cast<double>(g_fdZlibBytesOut) / (1024.0 * 1024.0),
                  g_fdZlibTicks * g_msPerTick * 1000.0,
                  g_hiZReady ? 1 : 0, g_hiZTestedCount, g_hiZCulledCount,
-                 g_flCacheReady ? 1 : 0, g_flCacheHits, g_flCacheMisses, g_flCacheRebuilds, g_flCacheInvalidations, g_fastShadowsOn ? 1 : 0, static_cast<long>(g_fsTier), g_fsCurDist, g_fsCurBlur, g_fsCurGrass);
+                 g_flCacheReady ? 1 : 0, g_flCacheHits, g_flCacheMisses, g_flCacheRebuilds, g_flCacheInvalidations, g_fastShadowsOn ? 1 : 0, static_cast<long>(g_fsTier), g_fsCurDist, g_fsCurBlur, g_fsCurGrass, g_noWaitOn ? 1 : 0, g_noWaitPromoted);
         }
     }
 }
@@ -193,6 +212,7 @@ void Install() {
     InstallHiZEngine();
     InstallFormListCache();
     InstallFastShadows();
+    InstallNoWait();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
@@ -287,10 +307,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
 
     g_ver = FindVersion(skse->runtimeVersion);
     if (!g_ver) {
-        Line("Xarxes - FrameSmith 1.2.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
+        Line("Xarxes - FrameSmith 1.3.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Xarxes - FrameSmith 1.2.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
+    Line("Xarxes - FrameSmith 1.3.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
          g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe), skse->runtimeVersion);
 
     InitAddresses();

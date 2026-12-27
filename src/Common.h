@@ -18,6 +18,8 @@ inline volatile LONG g_noteCount = 0;
 UINT Ini(const char* key, int def);
 float IniFloat(const char* key, float def);
 void SaveIniSettings();
+void MarkIniDirty();
+void FlushIniIfDirty(bool force = false);
 
 // --- Game version & address table (Versions.cpp, SigScan.cpp) -----------------------------------------------------
 enum At : uint8_t {
@@ -394,5 +396,11 @@ extern float g_fsCurDist;
 extern int g_fsCurBlur;
 extern int g_fsCurGrass;
 extern float g_fsCurSunUpd;
+
+// --- NoWait Promotion LE (NoWaitLE.cpp) ---------------------------------------------------------------------------
+void InstallNoWait();
+extern bool g_noWaitOn;
+extern uint32_t g_noWaitPromoted;
+extern uint32_t g_noWaitSkipped;
 
 }  // namespace ws

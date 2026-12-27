@@ -19,6 +19,7 @@ enum SettingId : unsigned {
     IdArrayCreateCap,
     IdSafeIntDiv,
     IdLongStringFix,
+    IdNoWaitPromotion,
 
     IdCrowdEngine,
     IdCrowdFaceLimit,
@@ -67,6 +68,7 @@ float __cdecl ReadSetting(unsigned id) {
         case IdArrayCreateCap:     return ws::g_arrayCapOn ? 1.0f : 0.0f;
         case IdSafeIntDiv:         return ws::g_safeIntDivOn ? 1.0f : 0.0f;
         case IdLongStringFix:      return ws::g_longStringFixOn ? 1.0f : 0.0f;
+        case IdNoWaitPromotion:    return ws::g_noWaitOn ? 1.0f : 0.0f;
 
         case IdCrowdEngine:        return ws::g_crowdEngineOn ? 1.0f : 0.0f;
         case IdCrowdFaceLimit:     return ws::g_crowdFaceLimitOn ? 1.0f : 0.0f;
@@ -122,13 +124,15 @@ void __cdecl WriteSetting(unsigned id, float value) {
             if (v < 0.0f) v = 0.0f;
             if (v > 5.0f) v = 5.0f;
             ws::g_maxExtraBudgetMs = v;
-            break;
+            ws::MarkIniDirty();
+            return;
         }
         case IdErrorSkipFormat:    ws::g_errSkipOn = on; break;
         case IdGCBugFix:           ws::g_gcFixOn = on; break;
         case IdArrayCreateCap:     ws::g_arrayCapOn = on; break;
         case IdSafeIntDiv:         ws::g_safeIntDivOn = on; break;
         case IdLongStringFix:      ws::g_longStringFixOn = on; break;
+        case IdNoWaitPromotion:    ws::g_noWaitOn = on; break;
 
         case IdCrowdEngine:        ws::g_crowdEngineOn = on; break;
         case IdCrowdFaceLimit:     ws::g_crowdFaceLimitOn = on; break;
@@ -185,7 +189,8 @@ void __cdecl WriteSetting(unsigned id, float value) {
             if (s < 0.70f) s = 0.70f;
             if (s > 1.80f) s = 1.80f;
             ws::g_hudScale = s;
-            break;
+            ws::MarkIniDirty();
+            return;
         }
         case IdLanguage: {
             int l = static_cast<int>(value + 0.5f);
@@ -195,6 +200,7 @@ void __cdecl WriteSetting(unsigned id, float value) {
             break;
         }
         case IdSaveIni:
+            ws::FlushIniIfDirty(true);
             ws::SaveIniSettings();
             return;
         default:
@@ -214,6 +220,7 @@ constexpr Setting kPapyrusSettings[] = {
     {IdArrayCreateCap,   "Array Cap 65536",      Check},
     {IdSafeIntDiv,       "Safe Int Div/Mod",     Check},
     {IdLongStringFix,    "Long String Fix",      Check},
+    {IdNoWaitPromotion,  "NoWait Promotion (33)",Check},
 };
 
 constexpr Setting kCrowdSettings[] = {
@@ -279,7 +286,7 @@ constexpr Tab kTabs[] = {
 constexpr Page kPage = {
     1, sizeof(Page),
     "XARXES - FRAMESMITH  |  PAPYRUS, CROWD, 3xFAST & SHADOWS",
-    "VERSION 1.2.0",
+    "VERSION 1.3.0",
     kTabs, Count(kTabs),
     ReadSetting, WriteSetting
 };
