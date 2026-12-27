@@ -311,7 +311,7 @@ constexpr Tab kTabs[] = {
 constexpr Page kPage = {
     1, sizeof(Page),
     "XARXES - FRAMESMITH  |  PAPYRUS, CROWD, 3xFAST & SHADOWS",
-    "VERSION 1.4.0",
+    "VERSION 1.4.1",
     kTabs, Count(kTabs),
     ReadSetting, WriteSetting
 };

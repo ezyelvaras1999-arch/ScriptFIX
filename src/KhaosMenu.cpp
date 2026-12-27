@@ -101,18 +101,22 @@ LONG64 g_prevRollCalls = 0, g_prevAdaptCalls = 0;
 float g_rollRate = 0.0f, g_adaptRate = 0.0f;
 
 // Theme colors (synced from KHA-OS if available)
-DWORD g_colBg = 0xF0182029;
-DWORD g_colHeader = 0xFF252E38;
-DWORD g_colAccent = 0xFFD9BE7F;
-DWORD g_colText = 0xFFEDE7D6;
-DWORD g_colMuted = 0xFF9AA3AD;
-DWORD g_colBtn = 0xFF344657;
-DWORD g_colSwitchOn = 0xFF31513D;   // Green rectangle matching Guardar
-DWORD g_colSwitchOff = 0xFF573A3A;  // Red rectangle for OFF
-DWORD g_colGood = 0xFF8FD18F;
-DWORD g_colWarn = 0xFFE8C868;
-DWORD g_colBad = 0xFFE58A8A;
-DWORD g_colPlot = 0xFF6EC1E4;
+DWORD g_colBg = 0xF212151B;        // Nordic matte obsidian-slate
+DWORD g_colHeader = 0xFF1A1F28;    // Nordic dark slate header
+DWORD g_colAccent = 0xFFC9A86A;    // Nordic brushed gold
+DWORD g_colText = 0xFFECE8DF;      // Nordic warm ivory
+DWORD g_colMuted = 0xFF8C96A5;     // Nordic iron slate
+DWORD g_colBtn = 0xFF232A35;       // Nordic flat control surface
+DWORD g_colSwitchOn = 0xFF2F5642;  // Nordic pine green
+DWORD g_colSwitchOff = 0xFF5D3438; // Nordic rust red
+DWORD g_colGood = 0xFF86C49A;
+DWORD g_colWarn = 0xFFE0BE70;
+DWORD g_colBad = 0xFFDB7C7C;
+DWORD g_colPlot = 0xFF7FA8C9;      // Nordic frost blue
+int g_spCursorX = -1, g_spCursorY = -1;
+bool g_spPrevLBtn = false, g_spPrevUp = false, g_spPrevDown = false;
+bool g_spPrevPgUp = false, g_spPrevPgDn = false;
+bool g_spPrevTabKeys[4] = {};
 uint32_t g_lastThemeGen = 0;
 
 DWORD Float4ToD3D(const float c[4], float overrideAlpha = -1.0f) {
@@ -483,15 +487,24 @@ void RenderFullProfiler(int screenW, int screenH) {
     const float pad = 16.0f;
     char buf[220];
 
-    // Backdrop + frame
-    AddRect(0.0f, 0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0x8006090D);
-    AddRect(x, y, w, h, 0xF5141B23);
-    AddRect(x, y, w, 3.0f, g_colAccent);
+    // Backdrop + Nordic hairline frame
+    AddRect(0.0f, 0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0x9E080A0E);
+    AddRect(x, y, w, h, g_colBg);
+    AddRect(x, y, w, 1.0f, 0xFF3E4552);
+    AddRect(x, y + h - 1.0f, w, 1.0f, 0xFF3E4552);
+    AddRect(x, y, 1.0f, h, 0xFF3E4552);
+    AddRect(x + w - 1.0f, y, 1.0f, h, 0xFF3E4552);
+    AddRect(x, y, w, 36.0f, g_colHeader);
+    AddRect(x, y, w, 2.0f, g_colAccent);
+    AddRect(x, y + 36.0f, w, 1.0f, 0xFF2E3542);
 
     // Header
-    AddText(x + pad, y + 10.0f, w - 120.0f, g_colAccent, "REAL-TIME LOG & ANALYZER  |  XARXES - FRAMESMITH", 18.0f);
-    AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 26.0f, g_colSwitchOff);
-    AddText(x + w - 29.0f, y + 8.0f, 18.0f, 0xFFFFFFFF, "X", 16.0f);
+    AddText(x + pad, y + 9.0f, w - 140.0f, g_colAccent, "XARXES  |  REAL-TIME LOG & ANALYZER", 17.0f);
+    const bool hoverClose = (g_spCursorX >= fx + fw - 40 && g_spCursorX <= fx + fw - 8 &&
+                             g_spCursorY >= fy + 6 && g_spCursorY <= fy + 32);
+    AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 24.0f, hoverClose ? g_colSwitchOff : 0xFF252C38);
+    AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 1.0f, 0xFF47505E);
+    AddText(x + w - 29.0f, y + 8.0f, 18.0f, g_colText, "X", 15.0f);
 
     // Tabs (4)
     const char* tabs[4] = {Tr("Overview", "Visao Geral", "Resumen"), "Papyrus", Tr("DLLs & FPS", "DLLs & FPS", "DLLs y FPS"), Tr("Live Log", "Log Tempo Real", "Log en Vivo")};
@@ -1030,8 +1043,19 @@ void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
     if (w >= 320 && h >= 240 && (g_atlas || BuildAtlas(d))) {
         g_vertices.clear();
         g_vertices.reserve(ws::g_fullProfilerOpen ? 16384 : 2048);
-        if (ws::g_fullProfilerOpen) RenderFullProfiler(w, h);
-        else RenderHudOverlay(w, h, false);
+        if (ws::g_fullProfilerOpen) {
+            RenderFullProfiler(w, h);
+            if (g_spCursorX >= 0 && g_spCursorY >= 0 && g_spCursorX < w && g_spCursorY < h) {
+                const float cx = static_cast<float>(g_spCursorX);
+                const float cy = static_cast<float>(g_spCursorY);
+                AddRect(cx - 1.0f, cy - 1.0f, 10.0f, 10.0f, 0xDD0A0D12);
+                AddRect(cx, cy, 8.0f, 2.0f, g_colAccent);
+                AddRect(cx, cy, 2.0f, 8.0f, g_colAccent);
+                AddRect(cx + 2.0f, cy + 2.0f, 5.0f, 5.0f, 0xFFFFFFFF);
+            }
+        } else {
+            RenderHudOverlay(w, h, false);
+        }
         if (inScene) {
             if (FlushVerticesInScene(d, w, h) && InterlockedExchange(&g_loggedEndSceneHud, 1) == 0)
                 ws::Line("HUD: persistent overlay drawing via EndScene (%dx%d)", w, h);
@@ -1065,6 +1089,7 @@ HRESULT STDMETHODCALLTYPE HookedEndScene(IDirect3DDevice9* d) {
     return g_origEndScene(d);
 }
 
+extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp);
 HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
     const LONG drawnInKhaos = InterlockedExchange(&g_hudDrawnInKhaos, 0);
     const bool menuOpen = (InterlockedCompareExchange(&g_open, 0, 0) != 0);
@@ -1077,7 +1102,49 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
     if (drawnInKhaos == 0 && ws::g_fullProfilerOpen && d) {
         if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
             ws::g_fullProfilerOpen = false;
+            g_spPrevLBtn = false;
+            g_spCursorX = -1;
+            g_spCursorY = -1;
         } else {
+            // Standalone mouse + keyboard interaction when KHA-OS 6.1 Nordic does not forward WndProc.
+            HWND gameWnd = GetForegroundWindow();
+            D3DDEVICE_CREATION_PARAMETERS cp = {};
+            if (SUCCEEDED(d->GetCreationParameters(&cp)) && cp.hFocusWindow) gameWnd = cp.hFocusWindow;
+            if (gameWnd && g_width > 0 && g_height > 0) {
+                POINT pt = {};
+                RECT rc = {};
+                if (GetCursorPos(&pt) && ScreenToClient(gameWnd, &pt) && GetClientRect(gameWnd, &rc) &&
+                    rc.right > 0 && rc.bottom > 0) {
+                    const int sx = static_cast<int>(pt.x * static_cast<float>(g_width) / rc.right);
+                    const int sy = static_cast<int>(pt.y * static_cast<float>(g_height) / rc.bottom);
+                    g_spCursorX = sx;
+                    g_spCursorY = sy;
+                    const bool lbtn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+                    const LPARAM lp = MAKELPARAM(pt.x, pt.y);
+                    if (lbtn && !g_spPrevLBtn) {
+                        KHAOS_ProcessWndProc(gameWnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+                    } else if (!lbtn && g_spPrevLBtn) {
+                        KHAOS_ProcessWndProc(gameWnd, WM_LBUTTONUP, 0, lp);
+                    }
+                    g_spPrevLBtn = lbtn;
+                }
+            }
+            // Keyboard shortcuts: 1-4 switch tabs, Up/Down/PgUp/PgDn scroll
+            for (int t = 0; t < 4; ++t) {
+                const bool down = (GetAsyncKeyState('1' + t) & 0x8000) != 0;
+                if (down && !g_spPrevTabKeys[t]) g_fpTab = t;
+                g_spPrevTabKeys[t] = down;
+            }
+            const bool up = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+            const bool dn = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+            const bool pu = (GetAsyncKeyState(VK_PRIOR) & 0x8000) != 0;
+            const bool pd = (GetAsyncKeyState(VK_NEXT) & 0x8000) != 0;
+            if (up && !g_spPrevUp) { g_fpScroll[g_fpTab] = (g_fpScroll[g_fpTab] > 0) ? g_fpScroll[g_fpTab] - 1 : 0; }
+            if (dn && !g_spPrevDown) { g_fpScroll[g_fpTab] += 1; }
+            if (pu && !g_spPrevPgUp) { g_fpScroll[g_fpTab] = (g_fpScroll[g_fpTab] > 6) ? g_fpScroll[g_fpTab] - 6 : 0; }
+            if (pd && !g_spPrevPgDn) { g_fpScroll[g_fpTab] += 6; }
+            g_spPrevUp = up; g_spPrevDown = dn; g_spPrevPgUp = pu; g_spPrevPgDn = pd;
+
             DrawPersistentHud(d, false);
         }
     } else if (drawnInKhaos == 0 && ws::g_hudEnabled && !(menuOpen && ws::g_fullProfilerOpen) && d &&
@@ -1674,9 +1741,10 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
 }
 
 extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned int msg, uintptr_t wp, intptr_t lp) {
-    if (!KHAOS_IsMenuOpen() && !g_mouseCaptured) return false;
+    const bool fpOpen = ws::g_fullProfilerOpen;
+    if (!KHAOS_IsMenuOpen() && !fpOpen && !g_mouseCaptured) return false;
     UiLock lock;
-    const bool menuOpen = KHAOS_IsMenuOpen();
+    const bool menuOpen = KHAOS_IsMenuOpen() || fpOpen;
     if (menuOpen && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)) {
         if (wp == VK_ESCAPE || wp == 'E' || wp == VK_LEFT || wp == VK_RIGHT || wp == VK_F5) return true;
         return false;
