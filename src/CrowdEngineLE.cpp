@@ -514,6 +514,7 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
         }
     }
     g_lastFrameQpc = nowQpc;
+    EnsureD3D9HooksFromRenderer();
 
     if (g_crowdEngineOn) {
         const DWORD nowMs = GetTickCount();

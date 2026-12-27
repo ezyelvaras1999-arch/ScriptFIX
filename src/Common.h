@@ -353,6 +353,7 @@ extern volatile LONG64 g_fdZlibTicks;
 // --- FastTextures LE (FastTexturesLE.cpp) -------------------------------------------------------------------------
 void InstallFastTextures();
 void EnsureFastTexturesDeviceHook(void* d3d9Device);
+void EnsureD3D9HooksFromRenderer();
 extern bool g_fastTexturesOn;
 extern int g_fastTexturesMipSkip;
 extern int g_fastTexturesMinEdge;

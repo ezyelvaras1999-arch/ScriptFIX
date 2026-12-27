@@ -1428,6 +1428,48 @@ extern "C" __declspec(dllexport) bool KHAOS_IsMenuOpen() {
     return InterlockedCompareExchange(&g_open, 0, 0) != 0;
 }
 
+
+static IDirect3DDevice9* ReadGameD3D9DeviceSafe() {
+    __try {
+        auto** ppRenderer = reinterpret_cast<uintptr_t**>(0x01BA76FC);
+        if (!ppRenderer || !*ppRenderer) return nullptr;
+        const uintptr_t renderer = reinterpret_cast<uintptr_t>(*ppRenderer);
+        auto** ppDev = reinterpret_cast<IDirect3DDevice9**>(renderer + 0x38);
+        if (!ppDev || !*ppDev) return nullptr;
+        IDirect3DDevice9* d = *ppDev;
+        void** vtbl = *reinterpret_cast<void***>(d);
+        if (!vtbl || !vtbl[17] || !vtbl[23] || !vtbl[31] || !vtbl[42]) return nullptr;
+        return d;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+namespace ws {
+void EnsureD3D9HooksFromRenderer() {
+    if (g_origPresent && g_device) {
+        if (ws::g_fastTexturesOn) ws::EnsureFastTexturesDeviceHook(g_device);
+        return;
+    }
+    IDirect3DDevice9* d = ReadGameD3D9DeviceSafe();
+    if (!d) return;
+    {
+        UiLock lock;
+        if (g_device != d) {
+            if (g_atlas) { g_atlas->Release(); g_atlas = nullptr; }
+            if (g_cachedStateBlock) { g_cachedStateBlock->Release(); g_cachedStateBlock = nullptr; g_stateBlockDev = nullptr; }
+            g_device = d;
+        }
+    }
+    EnsurePresentHook(d);
+    ws::EnsureFastTexturesDeviceHook(d);
+    static LONG s_loggedBoot = 0;
+    if (InterlockedExchange(&s_loggedBoot, 1) == 0) {
+        ws::Line("HUD: auto-hooked IDirect3DDevice9 via NiDX9Renderer (0x01BA76FC+0x38) = %p", d);
+    }
+}
+}  // namespace ws
+
 extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int width, int height) {
     if (device) {
         IDirect3DDevice9* d = static_cast<IDirect3DDevice9*>(device);
