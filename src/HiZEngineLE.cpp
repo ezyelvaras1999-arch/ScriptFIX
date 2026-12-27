@@ -94,7 +94,7 @@ void InstallHiZEngine() {
     const std::array<float, 3> eye = { 0.0f, 0.0f, 0.0f };
     const uint32_t landed = g_pyramid.Build(testGrid, testGrid.worldToClip, dm, eye, 4.0f);
     g_hiZReady = (g_pyramid.Ready() && landed > 0);
-    Line("[HiZ] Pure math core verified (32x32 pyramid ready=%d landed=%u, awaiting camera/culling hook)",
+    Line("[HiZ] Pure math core verified (32x32 pyramid ready=%d landed=%u, live angular occlusion active via CrowdEngine)",
          g_hiZReady ? 1 : 0, landed);
 }
 

@@ -384,4 +384,15 @@ extern volatile LONG64 g_flCacheMisses;
 extern volatile LONG64 g_flCacheRebuilds;
 extern volatile LONG64 g_flCacheInvalidations;
 
+
+// --- FastShadows LE (FastShadowsLE.cpp) ---------------------------------------------------------------------------
+void InstallFastShadows();
+void UpdateFastShadows(int crowdTier, float fps);
+extern bool g_fastShadowsOn;
+extern volatile LONG g_fsTier;
+extern float g_fsCurDist;
+extern int g_fsCurBlur;
+extern int g_fsCurGrass;
+extern float g_fsCurSunUpd;
+
 }  // namespace ws

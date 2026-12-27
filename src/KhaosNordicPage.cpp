@@ -35,6 +35,7 @@ enum SettingId : unsigned {
     IdFastTexturesMinEdge,
     IdHiZCulling,
     IdFormListCache,
+    IdFastShadows,
 
     // Tab 2: HUD & Monitor
     IdHudEnabled,
@@ -85,6 +86,7 @@ float __cdecl ReadSetting(unsigned id) {
             return 0.0f;
         case IdHiZCulling:         return ws::g_hiZOn ? 1.0f : 0.0f;
         case IdFormListCache:      return ws::g_flCacheOn ? 1.0f : 0.0f;
+        case IdFastShadows:        return ws::g_fastShadowsOn ? 1.0f : 0.0f;
 
         case IdHudEnabled:         return ws::g_hudEnabled ? 1.0f : 0.0f;
         case IdHudAlwaysVisible:   return ws::g_hudAlwaysVisible ? 1.0f : 0.0f;
@@ -166,6 +168,10 @@ void __cdecl WriteSetting(unsigned id, float value) {
             ws::g_flCacheOn = on;
             WriteIniInt("FormListCache", on ? 1 : 0);
             break;
+        case IdFastShadows:
+            ws::g_fastShadowsOn = on;
+            WriteIniInt("FastShadows", on ? 1 : 0);
+            break;
 
         case IdHudEnabled:         ws::g_hudEnabled = on; break;
         case IdHudAlwaysVisible:   ws::g_hudAlwaysVisible = on; break;
@@ -227,6 +233,7 @@ constexpr Setting kFastSettings[] = {
     {IdFastTexturesMinEdge, "Texture Min Edge",      Choice, 0, 0, kMinEdgeChoices, Count(kMinEdgeChoices)},
     {IdHiZCulling,          "Hi-Z Occlusion",        Check},
     {IdFormListCache,       "FormList O(1) Cache",   Check},
+    {IdFastShadows,         "FastShadows (Adaptive)",Check},
 };
 
 constexpr Setting kHudSettings[] = {
@@ -271,8 +278,8 @@ constexpr Tab kTabs[] = {
 
 constexpr Page kPage = {
     1, sizeof(Page),
-    "PAPYRUS LATENCY, CROWD ENGINE, 3xFAST & FORMLIST CACHE",
-    "VERSION 1.1.0",
+    "XARXES - FRAMESMITH  |  PAPYRUS, CROWD, 3xFAST & SHADOWS",
+    "VERSION 1.2.0",
     kTabs, Count(kTabs),
     ReadSetting, WriteSetting
 };

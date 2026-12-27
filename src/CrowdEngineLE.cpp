@@ -574,6 +574,7 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
         UpdateFaceLimit(optTier);
         UpdateFarPhysics(optTier >= 1);
         UpdateAIBudget(optTier);
+        UpdateFastShadows(static_cast<int>(g_crowdTier), g_crowdFps);
     }
 
     if (g_origProcessListsUpdate) {

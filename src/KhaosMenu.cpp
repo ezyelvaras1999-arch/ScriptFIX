@@ -489,7 +489,7 @@ void RenderFullProfiler(int screenW, int screenH) {
     AddRect(x, y, w, 3.0f, g_colAccent);
 
     // Header
-    AddText(x + pad, y + 10.0f, w - 120.0f, g_colAccent, "REAL-TIME LOG & ANALYZER  |  SCRIPT LATENCY FIX LE", 18.0f);
+    AddText(x + pad, y + 10.0f, w - 120.0f, g_colAccent, "REAL-TIME LOG & ANALYZER  |  XARXES - FRAMESMITH", 18.0f);
     AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 26.0f, g_colSwitchOff);
     AddText(x + w - 29.0f, y + 8.0f, 18.0f, 0xFFFFFFFF, "X", 16.0f);
 
@@ -1398,7 +1398,7 @@ extern "C" __declspec(dllexport) bool KHAOS_Query(KHAOS_PluginInfo* info) {
     info->structSize = sizeof(KHAOS_PluginInfo);
     info->flags = 0;
     info->pluginId = "scriptlatencyfix.le";
-    info->displayName = "Script Latency Fix LE";
+    info->displayName = "Xarxes - FrameSmith";
     info->category = "Performance";
     info->dllName = "ScriptLatencyFixLE.dll";
     info->originalHotkey = "None";
@@ -1514,7 +1514,7 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
         AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), static_cast<float>(ph), g_colBg);
         AddRect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(pw), 3.0f, g_colAccent);
         AddText(static_cast<float>(x + 20), static_cast<float>(y + 14), static_cast<float>(pw - 90), g_colAccent,
-                "KHA-OS | SCRIPT LATENCY FIX LE", 20.0f);
+                "KHA-OS | XARXES - FRAMESMITH", 20.0f);
         AddRect(static_cast<float>(x + pw - 40), static_cast<float>(y + 8), 30, 28, g_colSwitchOff);
         AddText(static_cast<float>(x + pw - 32), static_cast<float>(y + 10), 22, 0xFFFFFFFF, "X", 17.0f);
 
