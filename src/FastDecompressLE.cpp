@@ -29,7 +29,7 @@ inline void PrefetchSource(const void* addr, size_t bytes) {
 
 uint32_t ReadRvaIni(const char* ini, const char* key) {
     char buf[64] = {};
-    GetPrivateProfileStringA("ScriptLatencyFixLE", key, "", buf, sizeof buf, ini);
+    GetPrivateProfileStringA("Xarxes", key, "", buf, sizeof buf, ini);
     if (!buf[0]) return 0;
     char* end = nullptr;
     const unsigned long rva = strtoul(buf, &end, 16);
@@ -279,7 +279,7 @@ void InstallFastDecompress() {
     ScanZlibSignature();
 
     char ini[MAX_PATH] = {};
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", g_dir);
     const uint32_t inflateRva = ReadRvaIni(ini, "ZlibInflateRVA");
     if (inflateRva != 0) {
         if (InstallLtcgInflateHook(g_exe + inflateRva)) {

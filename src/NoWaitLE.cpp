@@ -120,7 +120,7 @@ void InstallNoWait() {
     }
 
     char ini[MAX_PATH] = {};
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", g_dir);
     GetPrivateProfileStringA("NoWait", "sBlocklist", "", g_blocklist, sizeof g_blocklist, ini);
 
     uintptr_t setFlagsFn = 0;

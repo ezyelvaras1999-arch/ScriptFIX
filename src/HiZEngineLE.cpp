@@ -71,8 +71,8 @@ void InstallHiZEngine() {
     }
 
     char ini[MAX_PATH] = {}, rvaBuf[64] = {};
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
-    GetPrivateProfileStringA("ScriptLatencyFixLE", "HiZCameraRVA", "", rvaBuf, sizeof rvaBuf, ini);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", g_dir);
+    GetPrivateProfileStringA("Xarxes", "HiZCameraRVA", "", rvaBuf, sizeof rvaBuf, ini);
     if (rvaBuf[0]) {
         char* end = nullptr;
         const unsigned long rva = strtoul(rvaBuf, &end, 16);

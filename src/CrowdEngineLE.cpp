@@ -9,7 +9,7 @@
 
 namespace ws {
 
-// --- Configuration globals (loaded from [ScriptLatencyFixLE] in INI) ---
+// --- Configuration globals (loaded from [Xarxes] in INI) ---
 bool g_crowdEngineOn = true;
 int g_crowdMidThreshold = 35;
 int g_crowdMassThreshold = 60;
@@ -699,8 +699,8 @@ void InstallCrowdEngine() {
     g_autoUnfreezeNpc = Ini("AutoUnfreezeNPC", 1) != 0;
     {
         char iniPath[MAX_PATH] = {}, rvaBuf[64] = {};
-        snprintf(iniPath, sizeof iniPath, "%sScriptLatencyFixLE.ini", g_dir);
-        GetPrivateProfileStringA("ScriptLatencyFixLE", "EvaluatePackageRVA", "", rvaBuf, sizeof rvaBuf, iniPath);
+        snprintf(iniPath, sizeof iniPath, "%sXarxes.ini", g_dir);
+        GetPrivateProfileStringA("Xarxes", "EvaluatePackageRVA", "", rvaBuf, sizeof rvaBuf, iniPath);
         if (rvaBuf[0]) {
             char* end = nullptr;
             const unsigned long rva = strtoul(rvaBuf, &end, 16);

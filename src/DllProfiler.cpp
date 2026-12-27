@@ -312,12 +312,17 @@ DWORD WINAPI SamplerLoop(void*) {
 
         const DWORD now = GetTickCount();
         // Hang Watchdog: independent of DllProfiler sampling; dumps stack once per stall > HangWatchdogSec
-        if (g_hangWatchdogOn && g_lastHeartbeatTick != 0 && !g_hangDumped) {
-            const DWORD idleMs = now - g_lastHeartbeatTick;
-            const DWORD limitMs = static_cast<DWORD>(g_hangTimeoutSec * 1000.0f);
-            if (idleMs >= limitMs && InterlockedExchange(&g_hangDumped, 1) == 0) {
-                DumpHangStack(idleMs);
-                continue;
+        if (g_hangWatchdogOn && !g_hangDumped) {
+            const DWORD hb = g_lastHeartbeatTick;
+            if (hb != 0) {
+                const LONG deltaMs = static_cast<LONG>(now - hb);
+                const DWORD limitMs = static_cast<DWORD>(g_hangTimeoutSec * 1000.0f);
+                // Ignore negative/wrapped deltas when heartbeat updates concurrently with GetTickCount().
+                if (deltaMs > 0 && static_cast<DWORD>(deltaMs) >= limitMs && static_cast<DWORD>(deltaMs) < 3600000u &&
+                    InterlockedExchange(&g_hangDumped, 1) == 0) {
+                    DumpHangStack(static_cast<DWORD>(deltaMs));
+                    continue;
+                }
             }
         }
         if (!g_dllProfilerOn) continue;

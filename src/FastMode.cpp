@@ -277,7 +277,7 @@ void FastModeAtLoad() {
         return;
     }
     if (!HasAddr(aNativeCall) || !HasAddr(aPush) || !HasAddr(aPushFn) || !HasAddr(aVmVtable) || !HasAddr(aVmUpdate)) {
-        Line("FastMode: missing TESV.exe 1.9.32.0 RVAs (see ScriptLatencyFixLE_Addresses.ini): FastMode off");
+        Line("FastMode: missing TESV.exe 1.9.32.0 RVAs (see Xarxes_Addresses.ini): FastMode off");
         return;
     }
     const bool pushOk = Swap(Addr(aPush), aPushFn, reinterpret_cast<void*>(&Push));

@@ -1,5 +1,5 @@
 // KhaosNordicPage.cpp — Native KHA-OS Nordic 6.1 settings page (KHAOS_QuerySettingsV1).
-// Exposes all live ScriptLatencyFixLE controls directly in KHA-OS 6.1's Nordic UI without ImGui/D3D9 deps.
+// Exposes all live Xarxes controls directly in KHA-OS 6.1's Nordic UI without ImGui/D3D9 deps.
 #include "Common.h"
 #include <cstdio>
 #include "KhaosIntegrator.h"
@@ -48,6 +48,11 @@ enum SettingId : unsigned {
     IdProfilerSortByMax,
     IdHudScale,
     IdLanguage,
+    IdProfilerOn,
+    IdDllProfilerOn,
+    IdHangWatchdogOn,
+    IdOpenProfiler,
+    IdExportCsv,
 
     // Tab 3: Advanced (Actions)
     IdSaveIni
@@ -97,6 +102,9 @@ float __cdecl ReadSetting(unsigned id) {
         case IdHudShowTopScripts:  return ws::g_hudShowTopScripts ? 1.0f : 0.0f;
         case IdHudShowTopDlls:     return ws::g_hudShowTopDlls ? 1.0f : 0.0f;
         case IdProfilerSortByMax:  return ws::g_profilerSortByMax ? 1.0f : 0.0f;
+        case IdProfilerOn:         return ws::g_profilerOn ? 1.0f : 0.0f;
+        case IdDllProfilerOn:      return ws::g_dllProfilerOn ? 1.0f : 0.0f;
+        case IdHangWatchdogOn:     return ws::g_hangWatchdogOn ? 1.0f : 0.0f;
         case IdHudScale:           return static_cast<float>(ws::g_hudScale);
         case IdLanguage: {
             const int lang = static_cast<int>(ws::g_language);
@@ -108,9 +116,9 @@ float __cdecl ReadSetting(unsigned id) {
 
 void WriteIniInt(const char* key, int val) {
     char ini[MAX_PATH] = {}, buf[32] = {};
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", ws::g_dir);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", ws::g_dir);
     snprintf(buf, sizeof buf, "%d", val);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", key, buf, ini);
+    WritePrivateProfileStringA("Xarxes", key, buf, ini);
 }
 
 void __cdecl WriteSetting(unsigned id, float value) {
@@ -184,6 +192,9 @@ void __cdecl WriteSetting(unsigned id, float value) {
         case IdHudShowTopScripts:  ws::g_hudShowTopScripts = on; break;
         case IdHudShowTopDlls:     ws::g_hudShowTopDlls = on; break;
         case IdProfilerSortByMax:  ws::g_profilerSortByMax = on; break;
+        case IdProfilerOn:         ws::g_profilerOn = on; break;
+        case IdDllProfilerOn:      ws::g_dllProfilerOn = on; break;
+        case IdHangWatchdogOn:     ws::g_hangWatchdogOn = on; break;
         case IdHudScale: {
             float s = value;
             if (s < 0.70f) s = 0.70f;
@@ -199,6 +210,13 @@ void __cdecl WriteSetting(unsigned id, float value) {
             ws::g_language = l;
             break;
         }
+        case IdOpenProfiler:
+            ws::g_fullProfilerOpen = !ws::g_fullProfilerOpen;
+            ws::Line("Profiler window %s via Nordic menu", ws::g_fullProfilerOpen ? "opened" : "closed");
+            return;
+        case IdExportCsv:
+            ws::ExportProfilerCsv();
+            return;
         case IdSaveIni:
             ws::FlushIniIfDirty(true);
             ws::SaveIniSettings();
@@ -253,10 +271,17 @@ constexpr Setting kHudSettings[] = {
     {IdProfilerSortByMax, "Sort by Peak ms",         Check},
     {IdHudScale,          "HUD Scale",               Slider, 0.70f, 1.80f},
     {IdLanguage,          "Language",                Choice, 0, 0, kLanguageChoices, Count(kLanguageChoices)},
+    {IdProfilerOn,        "Papyrus Profiler",        Check},
+    {IdDllProfilerOn,     "DLL CPU Profiler",        Check},
+    {IdHangWatchdogOn,    "Hang Watchdog",           Check},
+    {IdOpenProfiler,      "Open/Close Full Profiler",Action},
+    {IdExportCsv,         "Export Profiler CSV",     Action},
 };
 
 constexpr Setting kActionSettings[] = {
-    {IdSaveIni, "Save INI Settings", Action},
+    {IdOpenProfiler, "Open/Close Full Profiler", Action},
+    {IdExportCsv,    "Export Profiler CSV",      Action},
+    {IdSaveIni,      "Save INI Settings",        Action},
 };
 
 constexpr Group kGeneralGroups[] = {
@@ -279,14 +304,14 @@ constexpr Group kAdvancedGroups[] = {
 constexpr Tab kTabs[] = {
     {"General",  kGeneralGroups,  Count(kGeneralGroups)},
     {"3xFAST",   kFastGroups,     Count(kFastGroups)},
-    {"HUD",      kHudGroups,      Count(kHudGroups)},
+    {"HUD & Profiler", kHudGroups, Count(kHudGroups)},
     {"Advanced", kAdvancedGroups, Count(kAdvancedGroups)},
 };
 
 constexpr Page kPage = {
     1, sizeof(Page),
     "XARXES - FRAMESMITH  |  PAPYRUS, CROWD, 3xFAST & SHADOWS",
-    "VERSION 1.3.0",
+    "VERSION 1.4.0",
     kTabs, Count(kTabs),
     ReadSetting, WriteSetting
 };

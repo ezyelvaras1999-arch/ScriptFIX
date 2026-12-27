@@ -337,7 +337,7 @@ bool ExportProfilerCsv() {
     wchar_t path[MAX_PATH] = {};
     wchar_t* docs = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &docs))) {
-        _snwprintf_s(path, _TRUNCATE, L"%s\\My Games\\Skyrim\\SKSE\\ScriptLatencyFixLE_Profiler.csv", docs);
+        _snwprintf_s(path, _TRUNCATE, L"%s\\My Games\\Skyrim\\SKSE\\Xarxes_Profiler.csv", docs);
         CoTaskMemFree(docs);
     } else {
         return false;

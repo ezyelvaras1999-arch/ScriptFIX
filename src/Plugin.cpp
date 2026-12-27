@@ -43,14 +43,14 @@ void Note(const char* fmt, ...) {
 
 UINT Ini(const char* key, int def) {
     char ini[MAX_PATH];
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
-    return GetPrivateProfileIntA("ScriptLatencyFixLE", key, def, ini);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", g_dir);
+    return GetPrivateProfileIntA("Xarxes", key, def, ini);
 }
 
 float IniFloat(const char* key, float def) {
     char ini[MAX_PATH], buf[64] = {};
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
-    GetPrivateProfileStringA("ScriptLatencyFixLE", key, "", buf, sizeof buf, ini);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", g_dir);
+    GetPrivateProfileStringA("Xarxes", key, "", buf, sizeof buf, ini);
     if (!buf[0]) return def;
     char* end = nullptr;
     const float val = strtof(buf, &end);
@@ -75,51 +75,51 @@ void LoadHudIni() {
 
 void SaveIniSettings() {
     char ini[MAX_PATH], buf[32];
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE.ini", g_dir);
+    snprintf(ini, sizeof ini, "%sXarxes.ini", g_dir);
     if (g_noStackDumpsAvailable)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "NoStackDumps", g_noStackDumpsOn ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "NoStackDumps", g_noStackDumpsOn ? "1" : "0", ini);
     if (g_rolloverInstalled)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "Rollover", g_rolloverOn ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "AdaptiveBudget", g_adaptiveBudget ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "Rollover", g_rolloverOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "AdaptiveBudget", g_adaptiveBudget ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_maxExtraBudgetMs));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "MaxExtraBudgetMS", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "MaxExtraBudgetMS", buf, ini);
     if (g_errSkipInstalled)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "ErrorSkipFormat", g_errSkipOn ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "ErrorSkipFormat", g_errSkipOn ? "1" : "0", ini);
 
     if (g_gcFixInstalled)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "GCBugFix", g_gcFixOn ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "GCBugFix", g_gcFixOn ? "1" : "0", ini);
     if (g_arrayCapAvailable)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "ArrayCreateCap", g_arrayCapOn ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "ArrayCreateCap", g_arrayCapOn ? "1" : "0", ini);
     if (g_safeIntDivInstalled)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "SafeIntDiv", g_safeIntDivOn ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "SafeIntDiv", g_safeIntDivOn ? "1" : "0", ini);
     if (g_hostileNullFixInstalled)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "HostileNullFix", g_hostileNullFixOn ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "HostileNullFix", g_hostileNullFixOn ? "1" : "0", ini);
     if (g_profilerInstalled)
-        WritePrivateProfileStringA("ScriptLatencyFixLE", "Profiler", g_profilerOn ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudShowTopScripts", g_hudShowTopScripts ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "DllProfiler", g_dllProfilerOn ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudShowTopDlls", g_hudShowTopDlls ? "1" : "0", ini);
+        WritePrivateProfileStringA("Xarxes", "Profiler", g_profilerOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudShowTopScripts", g_hudShowTopScripts ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "DllProfiler", g_dllProfilerOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudShowTopDlls", g_hudShowTopDlls ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudTopScriptsCount));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTopScriptsCount", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "HudTopScriptsCount", buf, ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudTopDllsCount));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTopDllsCount", buf, ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "ProfilerSortByMax", g_profilerSortByMax ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudTopDllsCount", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "ProfilerSortByMax", g_profilerSortByMax ? "1" : "0", ini);
 
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudEnabled", g_hudEnabled ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudEnabled", g_hudEnabled ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudX));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudX", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "HudX", buf, ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_hudY));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudY", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "HudY", buf, ini);
     snprintf(buf, sizeof buf, "%.2f", static_cast<double>(g_hudScale));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudScale", buf, ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudTransparent", g_hudTransparent ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudAlwaysVisible", g_hudAlwaysVisible ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "HudCompact", g_hudCompact ? "1" : "0", ini);
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "AutoUnfreezeNPC", g_autoUnfreezeNpc ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudScale", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "HudTransparent", g_hudTransparent ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudAlwaysVisible", g_hudAlwaysVisible ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HudCompact", g_hudCompact ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "AutoUnfreezeNPC", g_autoUnfreezeNpc ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_language));
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "Language", buf, ini);
+    WritePrivateProfileStringA("Xarxes", "Language", buf, ini);
 
-    WritePrivateProfileStringA("ScriptLatencyFixLE", "NoWaitPromotion", g_noWaitOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "NoWaitPromotion", g_noWaitOn ? "1" : "0", ini);
     Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d GCBugFix=%d ArrayCreateCap=%d SafeIntDiv=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
          g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0,
          static_cast<double>(g_maxExtraBudgetMs), g_errSkipOn ? 1 : 0,
@@ -271,7 +271,7 @@ struct MessagingInterface {
 __declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInfo* info) {
     if (!info) return false;
     info->infoVersion = 1;
-    info->name = "ScriptLatencyFixLE";
+    info->name = "Xarxes";
     info->version = 1;
     if (!skse || skse->isEditor) return false;
     return true;
@@ -293,7 +293,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     wchar_t* docs = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &docs))) {
         wchar_t log[MAX_PATH];
-        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\Skyrim\\SKSE\\ScriptLatencyFixLE.log", docs) > 0)
+        if (_snwprintf_s(log, _TRUNCATE, L"%s\\My Games\\Skyrim\\SKSE\\Xarxes.log", docs) > 0)
             g_log = CreateFileW(log, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     }
     CoTaskMemFree(docs);
@@ -307,10 +307,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
 
     g_ver = FindVersion(skse->runtimeVersion);
     if (!g_ver) {
-        Line("Xarxes - FrameSmith 1.3.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
+        Line("Xarxes - FrameSmith 1.4.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Xarxes - FrameSmith 1.3.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
+    Line("Xarxes - FrameSmith 1.4.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
          g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe), skse->runtimeVersion);
 
     InitAddresses();

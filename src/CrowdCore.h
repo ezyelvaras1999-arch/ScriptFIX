@@ -1,5 +1,5 @@
 // CrowdCore.h — Pure C++17 policy & math helpers backported from Crowd Engine 2.3.6 (core/).
-// Zero CommonLib dependency; compiled directly as part of ScriptLatencyFixLE (x86, /std:c++17).
+// Zero CommonLib dependency; compiled directly as part of Xarxes (x86, /std:c++17).
 // Original Crowd Engine Copyright (C) 2026 uniwars - GPL-3.0-or-later.
 #pragma once
 

@@ -1029,8 +1029,9 @@ void DrawPersistentHud(IDirect3DDevice9* d, bool inScene) {
     }
     if (w >= 320 && h >= 240 && (g_atlas || BuildAtlas(d))) {
         g_vertices.clear();
-        g_vertices.reserve(2048);
-        RenderHudOverlay(w, h, false);
+        g_vertices.reserve(ws::g_fullProfilerOpen ? 16384 : 2048);
+        if (ws::g_fullProfilerOpen) RenderFullProfiler(w, h);
+        else RenderHudOverlay(w, h, false);
         if (inScene) {
             if (FlushVerticesInScene(d, w, h) && InterlockedExchange(&g_loggedEndSceneHud, 1) == 0)
                 ws::Line("HUD: persistent overlay drawing via EndScene (%dx%d)", w, h);
@@ -1073,8 +1074,14 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
         if (g_cachedStateBlock) { g_cachedStateBlock->Release(); g_cachedStateBlock = nullptr; g_stateBlockDev = nullptr; }
         g_device = d;
     }
-    if (drawnInKhaos == 0 && ws::g_hudEnabled && !(menuOpen && ws::g_fullProfilerOpen) && d &&
-        (ws::g_hudAlwaysVisible || !menuOpen)) {
+    if (drawnInKhaos == 0 && ws::g_fullProfilerOpen && d) {
+        if ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) {
+            ws::g_fullProfilerOpen = false;
+        } else {
+            DrawPersistentHud(d, false);
+        }
+    } else if (drawnInKhaos == 0 && ws::g_hudEnabled && !(menuOpen && ws::g_fullProfilerOpen) && d &&
+               (ws::g_hudAlwaysVisible || !menuOpen)) {
         DrawPersistentHud(d, false);
     }
     return g_origPresent(d, src, dst, wnd, dirty);
@@ -1400,7 +1407,7 @@ extern "C" __declspec(dllexport) bool KHAOS_Query(KHAOS_PluginInfo* info) {
     info->pluginId = "scriptlatencyfix.le";
     info->displayName = "Xarxes - FrameSmith";
     info->category = "Performance";
-    info->dllName = "ScriptLatencyFixLE.dll";
+    info->dllName = "Xarxes.dll";
     info->originalHotkey = "None";
     info->description = "Persistent Papyrus HUD overlay, Open Papyrus Profiler, and Real-Time Log Analyzer";
     return true;

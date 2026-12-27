@@ -117,7 +117,7 @@ void InitAddresses() {
     g_off = g_ver->off;
 
     char ini[MAX_PATH];
-    snprintf(ini, sizeof ini, "%sScriptLatencyFixLE_Addresses.ini", g_dir);
+    snprintf(ini, sizeof ini, "%sXarxes_Addresses.ini", g_dir);
 
     int loadedFromIni = 0;
     for (int i = 0; i < kAts; ++i) {
@@ -146,7 +146,7 @@ void InitAddresses() {
     loadOff("vmLogger", g_off.vmLogger);
 
     RunSigScan();
-    if (loadedFromIni) Line("Addresses: loaded %d override(s) from ScriptLatencyFixLE_Addresses.ini", loadedFromIni);
+    if (loadedFromIni) Line("Addresses: loaded %d override(s) from Xarxes_Addresses.ini", loadedFromIni);
 }
 
 }  // namespace ws
