@@ -1067,7 +1067,13 @@ HRESULT STDMETHODCALLTYPE HookedEndScene(IDirect3DDevice9* d) {
 HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, const RECT* dst, HWND wnd, const RGNDATA* dirty) {
     const LONG drawnInKhaos = InterlockedExchange(&g_hudDrawnInKhaos, 0);
     const bool menuOpen = (InterlockedCompareExchange(&g_open, 0, 0) != 0);
-    if (drawnInKhaos == 0 && ws::g_hudEnabled && !ws::g_fullProfilerOpen && d == g_device &&
+    if (d && d != g_device) {
+        UiLock lock;
+        if (g_atlas) { g_atlas->Release(); g_atlas = nullptr; }
+        if (g_cachedStateBlock) { g_cachedStateBlock->Release(); g_cachedStateBlock = nullptr; g_stateBlockDev = nullptr; }
+        g_device = d;
+    }
+    if (drawnInKhaos == 0 && ws::g_hudEnabled && !(menuOpen && ws::g_fullProfilerOpen) && d &&
         (ws::g_hudAlwaysVisible || !menuOpen)) {
         DrawPersistentHud(d, false);
     }
@@ -1428,6 +1434,7 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
         UiLock lock;
         if (g_device != d) {
             if (g_atlas) { g_atlas->Release(); g_atlas = nullptr; }
+            if (g_cachedStateBlock) { g_cachedStateBlock->Release(); g_cachedStateBlock = nullptr; g_stateBlockDev = nullptr; }
             g_device = d;
         }
         EnsurePresentHook(d);

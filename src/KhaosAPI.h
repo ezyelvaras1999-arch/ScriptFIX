@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stdint.h>
+#include <cstdint>
 
 #define KHAOS_API_VERSION 2u
 #define KHAOS_API_VERSION_MIN 1u
@@ -28,7 +28,7 @@ typedef void (*KHAOS_ToggleMenuFn)();
 typedef bool (*KHAOS_IsMenuOpenFn)();
 typedef void (*KHAOS_RenderFrameFn)(void*, void*, int, int);
 typedef bool (*KHAOS_ProcessWndProcFn)(
-    void*, unsigned int, uintptr_t, intptr_t);
+    void*, unsigned int, std::uintptr_t, std::intptr_t);
 
 enum KHAOS_WorkloadDomain : unsigned int
 {
@@ -65,9 +65,9 @@ struct KHAOS_WorkloadEvent
     unsigned int activity;
     unsigned int state;
     unsigned int flags;
-    uint64_t correlationId;
-    uint64_t timestampQpc;
-    uint64_t estimatedBytes;
+    std::uint64_t correlationId;
+    std::uint64_t timestampQpc;
+    std::uint64_t estimatedBytes;
     const char* sourceId;
     const char* label;
 };
@@ -92,4 +92,6 @@ static_assert(sizeof(KHAOS_HostServices) == 24,
 
 typedef bool (*KHAOS_GetHostServicesFn)(KHAOS_HostServices*);
 
+#ifdef KHAOS_EXPORTS
 KHAOS_ABI bool KHAOS_GetHostServices(KHAOS_HostServices* outServices);
+#endif
