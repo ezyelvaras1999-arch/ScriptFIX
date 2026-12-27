@@ -209,8 +209,12 @@ HRESULT STDMETHODCALLTYPE HookUpdateTexture(
     g_downscaledDst.erase(pDestinationTexture);
     ReleaseSRWLockExclusive(&g_ftMapLock);
 
+    static const GUID kIID_IDirect3DTexture9 = {
+    0x85c31227, 0x3de5, 0x4f00, {0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5}
+};
+
     IDirect3DTexture9* srcTex = nullptr;
-    if (FAILED(pSourceTexture->QueryInterface(IID_IDirect3DTexture9, reinterpret_cast<void**>(&srcTex))) || !srcTex) {
+    if (FAILED(pSourceTexture->QueryInterface(kIID_IDirect3DTexture9, reinterpret_cast<void**>(&srcTex))) || !srcTex) {
         return g_origUpdateTexture(dev, pSourceTexture, pDestinationTexture);
     }
 
