@@ -37,6 +37,8 @@ enum SettingId : unsigned {
     IdHiZCulling,
     IdFormListCache,
     IdFastShadows,
+    IdFastLoad,
+    IdShaderLookupCache,
 
     // Tab 2: HUD & Monitor
     IdHudEnabled,
@@ -94,6 +96,8 @@ float __cdecl ReadSetting(unsigned id) {
         case IdHiZCulling:         return ws::g_hiZOn ? 1.0f : 0.0f;
         case IdFormListCache:      return ws::g_flCacheOn ? 1.0f : 0.0f;
         case IdFastShadows:        return ws::g_fastShadowsOn ? 1.0f : 0.0f;
+        case IdFastLoad:           return ws::g_fastLoadOn ? 1.0f : 0.0f;
+        case IdShaderLookupCache:  return ws::g_shaderCacheOn ? 1.0f : 0.0f;
 
         case IdHudEnabled:         return ws::g_hudEnabled ? 1.0f : 0.0f;
         case IdHudAlwaysVisible:   return ws::g_hudAlwaysVisible ? 1.0f : 0.0f;
@@ -184,6 +188,14 @@ void __cdecl WriteSetting(unsigned id, float value) {
             ws::g_fastShadowsOn = on;
             WriteIniInt("FastShadows", on ? 1 : 0);
             break;
+        case IdFastLoad:
+            ws::ApplyFastLoad(on);
+            WriteIniInt("FastLoad", on ? 1 : 0);
+            break;
+        case IdShaderLookupCache:
+            ws::g_shaderCacheOn = on;
+            WriteIniInt("ShaderLookupCache", on ? 1 : 0);
+            break;
 
         case IdHudEnabled:         ws::g_hudEnabled = on; break;
         case IdHudAlwaysVisible:   ws::g_hudAlwaysVisible = on; break;
@@ -238,7 +250,7 @@ constexpr Setting kPapyrusSettings[] = {
     {IdArrayCreateCap,   "Array Cap 65536",      Check},
     {IdSafeIntDiv,       "Safe Int Div/Mod",     Check},
     {IdLongStringFix,    "Long String Fix",      Check},
-    {IdNoWaitPromotion,  "NoWait Promotion (33)",Check},
+    {IdNoWaitPromotion,  "NoWait Promotion (80)",Check},
 };
 
 constexpr Setting kCrowdSettings[] = {
@@ -259,6 +271,8 @@ constexpr Setting kFastSettings[] = {
     {IdHiZCulling,          "Hi-Z Occlusion",        Check},
     {IdFormListCache,       "FormList O(1) Cache",   Check},
     {IdFastShadows,         "FastShadows (Adaptive)",Check},
+    {IdFastLoad,            "FastLoad (Screens)",    Check},
+    {IdShaderLookupCache,   "Shader Lookup Cache",   Check},
 };
 
 constexpr Setting kHudSettings[] = {
@@ -311,7 +325,7 @@ constexpr Tab kTabs[] = {
 constexpr Page kPage = {
     1, sizeof(Page),
     "XARXES - FRAMESMITH  |  PAPYRUS, CROWD, 3xFAST & SHADOWS",
-    "VERSION 1.5.0",
+    "VERSION 1.6.0",
     kTabs, Count(kTabs),
     ReadSetting, WriteSetting
 };

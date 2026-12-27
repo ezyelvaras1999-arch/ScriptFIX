@@ -1,6 +1,7 @@
-// NoWaitLE.cpp — Verified NoWait promotion for 33 safe read-only Papyrus getters (Skyrim LE 1.9.32.0).
+// NoWaitLE.cpp — Verified NoWait promotion for 80 safe read-only Papyrus getters (Skyrim LE 1.9.32.0).
 // Uses verified SkyrimVM/VMClassRegistry::SetFunctionFlags at vtable slot 25 (offset 0x64).
 // Disassembled in TESV.exe 1.9.32.0 (0x00C47120): forwards directly to SetFunctionFlagsEx(cls, 0, fn, flags).
+// Original 33 verified live (skipped=0) + 47 audited kRead/kPureKind (guard=0, test=0, pend=0, post=0) from natives.tsv.
 #include "Common.h"
 #include <cctype>
 #include <cstdio>
@@ -22,10 +23,8 @@ struct NoWaitEntry {
     const char* fn;
 };
 
-// 33 safe, read-only Papyrus getters (adapted from PapyrusNativeSpeedupsLE allowlist).
-// Note: SKSE 1.7.3 already flags its own Math bitwise/Log and StringUtil helpers as NoWait.
 constexpr NoWaitEntry kAllowlist[] = {
-    // Form (7)
+    // --- Form (7) ---
     {"Form", "GetFormID"},
     {"Form", "GetType"},
     {"Form", "GetName"},
@@ -34,13 +33,13 @@ constexpr NoWaitEntry kAllowlist[] = {
     {"Form", "HasKeyword"},
     {"Form", "HasKeywordString"},
 
-    // FormList (4)
+    // --- FormList (4) ---
     {"FormList", "Find"},
     {"FormList", "HasForm"},
     {"FormList", "GetSize"},
     {"FormList", "GetAt"},
 
-    // Actor (7)
+    // --- Actor (22) ---
     {"Actor", "GetActorValue"},
     {"Actor", "GetBaseActorValue"},
     {"Actor", "GetActorValuePercentage"},
@@ -48,15 +47,71 @@ constexpr NoWaitEntry kAllowlist[] = {
     {"Actor", "IsInCombat"},
     {"Actor", "IsSneaking"},
     {"Actor", "IsWeaponDrawn"},
+    {"Actor", "GetLevel"},
+    {"Actor", "GetRace"},
+    {"Actor", "GetLeveledActorBase"},
+    {"Actor", "GetCrimeFaction"},
+    {"Actor", "GetFlyingState"},
+    {"Actor", "GetSitState"},
+    {"Actor", "GetSleepState"},
+    {"Actor", "IsAlerted"},
+    {"Actor", "IsBleedingOut"},
+    {"Actor", "IsChild"},
+    {"Actor", "IsEssential"},
+    {"Actor", "IsFlying"},
+    {"Actor", "IsGhost"},
+    {"Actor", "IsGuard"},
+    {"Actor", "IsPlayerTeammate"},
 
-    // ObjectReference (5)
+    // --- ActorBase (8) ---
+    {"ActorBase", "GetClass"},
+    {"ActorBase", "GetDeadCount"},
+    {"ActorBase", "GetRace"},
+    {"ActorBase", "GetSex"},
+    {"ActorBase", "IsEssential"},
+    {"ActorBase", "IsInvulnerable"},
+    {"ActorBase", "IsProtected"},
+    {"ActorBase", "IsUnique"},
+
+    // --- ObjectReference (15) ---
     {"ObjectReference", "GetBaseObject"},
     {"ObjectReference", "GetParentCell"},
     {"ObjectReference", "GetWorldSpace"},
     {"ObjectReference", "IsDisabled"},
     {"ObjectReference", "Is3DLoaded"},
+    {"ObjectReference", "GetActorOwner"},
+    {"ObjectReference", "GetFactionOwner"},
+    {"ObjectReference", "GetKey"},
+    {"ObjectReference", "GetLinkedRef"},
+    {"ObjectReference", "GetLockLevel"},
+    {"ObjectReference", "GetScale"},
+    {"ObjectReference", "IsDeleted"},
+    {"ObjectReference", "IsLocked"},
+    {"ObjectReference", "IsActivationBlocked"},
+    {"ObjectReference", "IsInDialogueWithPlayer"},
 
-    // Math (10)
+    // --- ActiveMagicEffect (3) ---
+    {"ActiveMagicEffect", "GetBaseObject"},
+    {"ActiveMagicEffect", "GetCasterActor"},
+    {"ActiveMagicEffect", "GetTargetActor"},
+
+    // --- Cell (1) ---
+    {"Cell", "IsInterior"},
+
+    // --- Location (3) ---
+    {"Location", "HasCommonParent"},
+    {"Location", "IsChild"},
+    {"Location", "IsCleared"},
+
+    // --- Faction (3) ---
+    {"Faction", "GetReaction"},
+    {"Faction", "GetStolenItemValueCrime"},
+    {"Faction", "GetStolenItemValueNoCrime"},
+
+    // --- GlobalVariable (1) ---
+    {"GlobalVariable", "GetValue"},
+
+    // --- Math (13) ---
     {"Math", "abs"},
     {"Math", "sin"},
     {"Math", "cos"},
@@ -67,6 +122,9 @@ constexpr NoWaitEntry kAllowlist[] = {
     {"Math", "sqrt"},
     {"Math", "floor"},
     {"Math", "ceiling"},
+    {"Math", "pow"},
+    {"Math", "DegreesToRadians"},
+    {"Math", "RadiansToDegrees"},
 };
 
 char g_blocklist[1024] = {};

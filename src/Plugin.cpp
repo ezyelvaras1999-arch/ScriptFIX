@@ -120,6 +120,12 @@ void SaveIniSettings() {
     WritePrivateProfileStringA("Xarxes", "Language", buf, ini);
 
     WritePrivateProfileStringA("Xarxes", "NoWaitPromotion", g_noWaitOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "FastShadows", g_fastShadowsOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "FastLoad", g_fastLoadOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "SpinLockFast", g_spinLockFastOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "ShaderLookupCache", g_shaderCacheOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "HangWatchdog", g_hangWatchdogOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "CrowdEngine", g_crowdEngineOn ? "1" : "0", ini);
     Line("INI saved: NoStackDumps=%d Rollover=%d AdaptiveBudget=%d MaxExtraBudgetMS=%.2f ErrorSkipFormat=%d GCBugFix=%d ArrayCreateCap=%d SafeIntDiv=%d HudEnabled=%d HudX=%d HudY=%d HudScale=%.2f",
          g_noStackDumpsOn ? 1 : 0, g_rolloverOn ? 1 : 0, g_adaptiveBudget ? 1 : 0,
          static_cast<double>(g_maxExtraBudgetMs), g_errSkipOn ? 1 : 0,
@@ -169,13 +175,13 @@ DWORD WINAPI CountsLoop(void*) {
                  g_crowdPacedFrames, g_crowdScriptGuardHits, g_longStringsFixed);
         }
         if (g_fastTexturesOn || g_fastDecompressOn || g_hiZOn) {
-            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (%.1fMB %.0fus) hiz=%d (tested=%lld culled=%lld) fl=%d (hits=%lld miss=%lld reb=%lld inv=%lld) shd=%d (tier=%ld dist=%.0f blur=%d grass=%d) nw=%d(%u)",
+            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (%.1fMB %.0fus) hiz=%d (tested=%lld culled=%lld) fl=%d (hits=%lld miss=%lld reb=%lld inv=%lld) shd=%d (tier=%ld dist=%.0f blur=%d grass=%d) nw=%d(%u) ld=%d(%u) sl=%d sc=%d(vs=%lld/%lld ps=%lld/%lld)",
                  g_ftTexCreated, g_ftTexLarge1k, g_ftTexLarge2k,
                  static_cast<double>(g_ftEstVramBytes) / (1024.0 * 1024.0), static_cast<double>(g_ftSavedVramBytes) / (1024.0 * 1024.0), g_ftSkippedMips,
                  g_fdZlibCalls, static_cast<double>(g_fdZlibBytesOut) / (1024.0 * 1024.0),
                  g_fdZlibTicks * g_msPerTick * 1000.0,
                  g_hiZReady ? 1 : 0, g_hiZTestedCount, g_hiZCulledCount,
-                 g_flCacheReady ? 1 : 0, g_flCacheHits, g_flCacheMisses, g_flCacheRebuilds, g_flCacheInvalidations, g_fastShadowsOn ? 1 : 0, static_cast<long>(g_fsTier), g_fsCurDist, g_fsCurBlur, g_fsCurGrass, g_noWaitOn ? 1 : 0, g_noWaitPromoted);
+                 g_flCacheReady ? 1 : 0, g_flCacheHits, g_flCacheMisses, g_flCacheRebuilds, g_flCacheInvalidations, g_fastShadowsOn ? 1 : 0, static_cast<long>(g_fsTier), g_fsCurDist, g_fsCurBlur, g_fsCurGrass, g_noWaitOn ? 1 : 0, g_noWaitPromoted, g_fastLoadOn ? 1 : 0, g_fastLoadApplied, g_spinLockFastInstalled ? 1 : 0, g_shaderCacheOn ? 1 : 0, g_scVsHits, g_scVsMisses, g_scPsHits, g_scPsMisses);
         }
     }
 }
@@ -213,6 +219,9 @@ void Install() {
     InstallFormListCache();
     InstallFastShadows();
     InstallNoWait();
+    InstallFastLoad();
+    InstallBSSpinLockFast();
+    InstallShaderLookupCache();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
@@ -233,7 +242,7 @@ void __cdecl OnMessage(Message* msg) {
         g_dataLoaded = true;
         Install();
     }
-    if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); }  // kPreLoadGame, kNewGame
+    if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); }  // kPreLoadGame, kNewGame
     if (msg->type == 3 || msg->type == 7) {                       // kPostLoadGame, kNewGame
         if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
         CheckWatchedSites();
@@ -307,10 +316,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
 
     g_ver = FindVersion(skse->runtimeVersion);
     if (!g_ver) {
-        Line("Xarxes - FrameSmith 1.5.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
+        Line("Xarxes - FrameSmith 1.6.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Xarxes - FrameSmith 1.5.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
+    Line("Xarxes - FrameSmith 1.6.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
          g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe), skse->runtimeVersion);
 
     InitAddresses();

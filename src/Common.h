@@ -403,4 +403,26 @@ extern bool g_noWaitOn;
 extern uint32_t g_noWaitPromoted;
 extern uint32_t g_noWaitSkipped;
 
+// --- FastLoad LE (FastLoadLE.cpp) ---------------------------------------------------------------------------------
+void InstallFastLoad();
+void ApplyFastLoad(bool on);
+extern bool g_fastLoadOn;
+extern uint32_t g_fastLoadApplied;
+
+// --- BSSpinLock Fast LE (BSSpinLockFastLE.cpp) --------------------------------------------------------------------
+void InstallBSSpinLockFast();
+extern bool g_spinLockFastOn;
+extern bool g_spinLockFastInstalled;
+extern volatile LONG64 g_spinFastCalls;
+
+// --- ShaderLookupCache LE (ShaderLookupCacheLE.cpp) ---------------------------------------------------------------
+void InstallShaderLookupCache();
+void ClearShaderLookupCache();
+extern bool g_shaderCacheOn;
+extern bool g_shaderCacheInstalled;
+extern volatile LONG64 g_scVsHits;
+extern volatile LONG64 g_scVsMisses;
+extern volatile LONG64 g_scPsHits;
+extern volatile LONG64 g_scPsMisses;
+
 }  // namespace ws

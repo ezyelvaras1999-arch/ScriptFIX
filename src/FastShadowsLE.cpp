@@ -50,7 +50,9 @@ float g_baseSunUpd = 1.0f;
 int g_appliedTier = -1;
 int g_pendingTier = 0;
 DWORD g_lastTierChangeMs = 0;
+DWORD g_lastAnySwitchMs = 0;
 DWORD g_lastUpdateMs = 0;
+float g_emaFps = 0.0f;
 
 TesvSetting* VerifySetting(uintptr_t rva, const char* expectedName) {
     __try {
@@ -162,34 +164,42 @@ void UpdateFastShadows(int crowdTier, float fps) {
         return;
     }
 
-    // Decide desired tier from CrowdEngine tier + live FPS with wide hysteresis deadband.
-    // Escalate immediately on drops; recover slowly only after 5.0s sustained headroom.
+    // Smooth live FPS with EMA (alpha=0.20) so single-frame spikes never thrash shadow tiers.
+    if (fps > 1.0f && fps < 240.0f) {
+        g_emaFps = (g_emaFps <= 0.1f) ? fps : (g_emaFps * 0.80f + fps * 0.20f);
+    }
+    const float sFps = (g_emaFps > 0.1f) ? g_emaFps : fps;
+
+    // Decide desired tier from CrowdEngine tier + smoothed FPS with wide hysteresis deadband.
     int desired = crowdTier;
     if (g_appliedTier >= 2) {
-        // Stay in MASS until FPS recovers to >= 25 (wide gap vs < 20 drop threshold).
-        if (fps > 1.0f && fps < 25.0f && desired < 2) desired = 2;
-        else if (fps >= 25.0f && fps < 32.0f && desired < 1) desired = 1;
+        if (sFps > 1.0f && sFps < 25.0f && desired < 2) desired = 2;
+        else if (sFps >= 25.0f && sFps < 32.0f && desired < 1) desired = 1;
     } else if (g_appliedTier == 1) {
-        if (fps > 1.0f && fps < 20.0f && desired < 2) desired = 2;
-        // Stay in MED until FPS recovers to >= 32 (wide gap vs < 26 entry threshold).
-        else if (fps >= 20.0f && fps < 32.0f && desired < 1) desired = 1;
+        if (sFps > 1.0f && sFps < 20.0f && desired < 2) desired = 2;
+        else if (sFps >= 20.0f && sFps < 32.0f && desired < 1) desired = 1;
     } else {
-        if (fps > 1.0f && fps < 20.0f && desired < 2) desired = 2;
-        else if (fps >= 20.0f && fps < 26.0f && desired < 1) desired = 1;
+        if (sFps > 1.0f && sFps < 20.0f && desired < 2) desired = 2;
+        else if (sFps >= 20.0f && sFps < 26.0f && desired < 1) desired = 1;
     }
 
+    const bool globalCooldownDone = (g_appliedTier < 0) || (g_lastAnySwitchMs == 0) || ((nowMs - g_lastAnySwitchMs) >= 12000u);
     if (desired > g_appliedTier) {
-        // Escalate immediately when load spikes.
-        g_pendingTier = desired;
-        g_lastTierChangeMs = nowMs;
-        ApplyTierValues(desired);
+        // Escalate immediately from initial state or severe drop; otherwise honor global cooldown.
+        if (globalCooldownDone || (g_appliedTier == 0 && desired >= 2)) {
+            g_pendingTier = desired;
+            g_lastTierChangeMs = nowMs;
+            g_lastAnySwitchMs = nowMs;
+            ApplyTierValues(desired);
+        }
     } else if (desired < g_appliedTier) {
-        // Hysteresis: wait 5.0s of sustained headroom before restoring shadows upward.
+        // Hysteresis: wait 6.0s sustained headroom + 12.0s global cooldown before restoring upward.
         if (g_pendingTier != desired) {
             g_pendingTier = desired;
             g_lastTierChangeMs = nowMs;
-        } else if ((nowMs - g_lastTierChangeMs) >= 5000u) {
+        } else if (globalCooldownDone && (nowMs - g_lastTierChangeMs) >= 6000u) {
             g_lastTierChangeMs = nowMs;
+            g_lastAnySwitchMs = nowMs;
             ApplyTierValues(desired);
         }
     } else {
