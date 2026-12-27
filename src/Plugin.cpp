@@ -307,10 +307,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
 
     g_ver = FindVersion(skse->runtimeVersion);
     if (!g_ver) {
-        Line("Xarxes - FrameSmith 1.4.1: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
+        Line("Xarxes - FrameSmith 1.5.0: runtime %08X is not 1.9.32.0, nothing installed", skse->runtimeVersion);
         return false;
     }
-    Line("Xarxes - FrameSmith 1.4.1 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
+    Line("Xarxes - FrameSmith 1.5.0 for Skyrim %s (base=%08X size=%08X runtime=%08X)",
          g_ver->name, static_cast<uint32_t>(g_exe), static_cast<uint32_t>(g_imageEnd - g_exe), skse->runtimeVersion);
 
     InitAddresses();

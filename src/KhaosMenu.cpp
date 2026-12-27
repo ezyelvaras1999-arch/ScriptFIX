@@ -113,10 +113,66 @@ DWORD g_colGood = 0xFF86C49A;
 DWORD g_colWarn = 0xFFE0BE70;
 DWORD g_colBad = 0xFFDB7C7C;
 DWORD g_colPlot = 0xFF7FA8C9;      // Nordic frost blue
+// Dedicated Nordic palette for the Full Profiler (immune to legacy KHA-OS theme snapshot overwrites).
+constexpr DWORD kNordicBg      = 0xF50E1015;
+constexpr DWORD kNordicHeader  = 0xFF151922;
+constexpr DWORD kNordicBorder  = 0xFF565E6B;
+constexpr DWORD kNordicRule    = 0xFF282E3A;
+constexpr DWORD kNordicAccent  = 0xFFC9A86A;
+constexpr DWORD kNordicText    = 0xFFF2F0EA;
+constexpr DWORD kNordicMuted   = 0xFF8B94A3;
+constexpr DWORD kNordicHover   = 0xFF222834;
+
 int g_spCursorX = -1, g_spCursorY = -1;
+int g_spPrevMouseX = -1, g_spPrevMouseY = -1;
 bool g_spPrevLBtn = false, g_spPrevUp = false, g_spPrevDown = false;
 bool g_spPrevPgUp = false, g_spPrevPgDn = false;
 bool g_spPrevTabKeys[4] = {};
+
+// Dynamic zero-dependency XInput loader for Gamepad support inside the Profiler.
+struct XInputGamepadState {
+    WORD wButtons;
+    BYTE bLeftTrigger;
+    BYTE bRightTrigger;
+    SHORT sThumbLX;
+    SHORT sThumbLY;
+    SHORT sThumbRX;
+    SHORT sThumbRY;
+};
+struct XInputStateLocal {
+    DWORD dwPacketNumber;
+    XInputGamepadState Gamepad;
+};
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XInputStateLocal*);
+XInputGetStateFn g_xinputGetState = nullptr;
+bool g_xinputTried = false;
+WORD g_gpPrevButtons = 0;
+DWORD g_gpLastTick = 0;
+
+constexpr WORD kGpDpadUp    = 0x0001;
+constexpr WORD kGpDpadDown  = 0x0002;
+constexpr WORD kGpDpadLeft  = 0x0004;
+constexpr WORD kGpDpadRight = 0x0008;
+constexpr WORD kGpLB        = 0x0100;
+constexpr WORD kGpRB        = 0x0200;
+constexpr WORD kGpA         = 0x1000;
+constexpr WORD kGpB         = 0x2000;
+
+void EnsureXInput() {
+    if (g_xinputTried) return;
+    g_xinputTried = true;
+    const char* dlls[] = {"xinput1_4.dll", "xinput9_1_0.dll", "xinput1_3.dll"};
+    for (const char* name : dlls) {
+        HMODULE m = LoadLibraryA(name);
+        if (m) {
+            g_xinputGetState = reinterpret_cast<XInputGetStateFn>(GetProcAddress(m, "XInputGetState"));
+            if (g_xinputGetState) {
+                ws::Line("Profiler: XInput gamepad support ready (%s)", name);
+                return;
+            }
+        }
+    }
+}
 uint32_t g_lastThemeGen = 0;
 
 DWORD Float4ToD3D(const float c[4], float overrideAlpha = -1.0f) {
@@ -147,12 +203,8 @@ void RefreshKhaosTheme() {
     snap.apiVersion = KHAOS_UI_THEME_API_VERSION;
     snap.structSize = sizeof(snap);
     if (!getSnap(&snap)) return;
-    if (snap.colorCount > KHAOS_UI_COLOR_WINDOW_BG) g_colBg = Float4ToD3D(snap.colors[KHAOS_UI_COLOR_WINDOW_BG], 0.94f);
-    if (snap.colorCount > KHAOS_UI_COLOR_HEADER) g_colHeader = Float4ToD3D(snap.colors[KHAOS_UI_COLOR_HEADER]);
-    if (snap.colorCount > KHAOS_UI_COLOR_TEXT) g_colText = Float4ToD3D(snap.colors[KHAOS_UI_COLOR_TEXT]);
-    if (snap.colorCount > KHAOS_UI_COLOR_TEXT_DISABLED) g_colMuted = Float4ToD3D(snap.colors[KHAOS_UI_COLOR_TEXT_DISABLED]);
-    if (snap.colorCount > KHAOS_UI_COLOR_BUTTON) g_colBtn = Float4ToD3D(snap.colors[KHAOS_UI_COLOR_BUTTON]);
-    if (snap.colorCount > KHAOS_UI_COLOR_PLOT_LINES) g_colPlot = Float4ToD3D(snap.colors[KHAOS_UI_COLOR_PLOT_LINES]);
+    // Keep Xarxes's Nordic palette locked; only sync plot accent if desired.
+    (void)snap;
 }
 
 void EnsureUiCs() {
@@ -487,36 +539,51 @@ void RenderFullProfiler(int screenW, int screenH) {
     const float pad = 16.0f;
     char buf[220];
 
-    // Backdrop + Nordic hairline frame
-    AddRect(0.0f, 0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0x9E080A0E);
-    AddRect(x, y, w, h, g_colBg);
-    AddRect(x, y, w, 1.0f, 0xFF3E4552);
-    AddRect(x, y + h - 1.0f, w, 1.0f, 0xFF3E4552);
-    AddRect(x, y, 1.0f, h, 0xFF3E4552);
-    AddRect(x + w - 1.0f, y, 1.0f, h, 0xFF3E4552);
-    AddRect(x, y, w, 36.0f, g_colHeader);
-    AddRect(x, y, w, 2.0f, g_colAccent);
-    AddRect(x, y + 36.0f, w, 1.0f, 0xFF2E3542);
+    // Backdrop + crisp Nordic frame with corner ticks
+    AddRect(0.0f, 0.0f, static_cast<float>(screenW), static_cast<float>(screenH), 0xB006070A);
+    AddRect(x, y, w, h, kNordicBg);
+    AddRect(x, y, w, 1.0f, kNordicBorder);
+    AddRect(x, y + h - 1.0f, w, 1.0f, kNordicBorder);
+    AddRect(x, y, 1.0f, h, kNordicBorder);
+    AddRect(x + w - 1.0f, y, 1.0f, h, kNordicBorder);
+    // Nordic corner diamond accents
+    AddRect(x, y, 18.0f, 2.0f, kNordicAccent);
+    AddRect(x, y, 2.0f, 18.0f, kNordicAccent);
+    AddRect(x + w - 18.0f, y, 18.0f, 2.0f, kNordicAccent);
+    AddRect(x + w - 2.0f, y, 2.0f, 18.0f, kNordicAccent);
+    AddRect(x, y + h - 2.0f, 18.0f, 2.0f, kNordicAccent);
+    AddRect(x + w - 18.0f, y + h - 2.0f, 18.0f, 2.0f, kNordicAccent);
 
-    // Header
-    AddText(x + pad, y + 9.0f, w - 140.0f, g_colAccent, "XARXES  |  REAL-TIME LOG & ANALYZER", 17.0f);
+    // Header band
+    AddRect(x + 1.0f, y + 1.0f, w - 2.0f, 36.0f, kNordicHeader);
+    AddRect(x, y + 37.0f, w, 1.0f, kNordicRule);
+    AddText(x + pad, y + 10.0f, w - 260.0f, kNordicText, "XARXES  -  FRAMESMITH  |  PROFILER", 17.0f);
     const bool hoverClose = (g_spCursorX >= fx + fw - 40 && g_spCursorX <= fx + fw - 8 &&
                              g_spCursorY >= fy + 6 && g_spCursorY <= fy + 32);
-    AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 24.0f, hoverClose ? g_colSwitchOff : 0xFF252C38);
-    AddRect(x + w - 38.0f, y + 6.0f, 28.0f, 1.0f, 0xFF47505E);
-    AddText(x + w - 29.0f, y + 8.0f, 18.0f, g_colText, "X", 15.0f);
+    AddRect(x + w - 38.0f, y + 7.0f, 28.0f, 23.0f, hoverClose ? g_colSwitchOff : kNordicHover);
+    AddRect(x + w - 38.0f, y + 7.0f, 28.0f, 1.0f, kNordicBorder);
+    AddText(x + w - 29.0f, y + 9.0f, 18.0f, kNordicText, "X", 15.0f);
 
-    // Tabs (4)
-    const char* tabs[4] = {Tr("Overview", "Visao Geral", "Resumen"), "Papyrus", Tr("DLLs & FPS", "DLLs & FPS", "DLLs y FPS"), Tr("Live Log", "Log Tempo Real", "Log en Vivo")};
-    const float tabY = y + 40.0f, tabH = 30.0f, tabGap = 6.0f;
+    // Flat Nordic underline tabs (no chunky boxes)
+    const char* tabs[4] = {Tr("OVERVIEW", "VISAO GERAL", "RESUMEN"), "PAPYRUS", Tr("DLLS & FPS", "DLLS & FPS", "DLLS Y FPS"), Tr("LIVE LOG", "LOG AO VIVO", "LOG EN VIVO")};
+    const float tabY = y + 40.0f, tabH = 29.0f, tabGap = 6.0f;
     const float tabW = (w - pad * 2.0f - tabGap * 3.0f) / 4.0f;
+    AddRect(x + pad, tabY + tabH, w - pad * 2.0f, 1.0f, kNordicRule);
     for (int t = 0; t < 4; ++t) {
         const float tx = x + pad + t * (tabW + tabGap);
         const bool active = (g_fpTab == t);
-        AddRect(tx, tabY, tabW, tabH, active ? g_colBtn : g_colHeader);
-        if (active) AddRect(tx, tabY + tabH - 2.5f, tabW, 2.5f, g_colAccent);
-        AddText(tx + 14.0f, tabY + 6.0f, tabW - 24.0f, active ? g_colText : g_colMuted, tabs[t], 15.0f);
+        if (active) {
+            AddRect(tx, tabY, tabW, tabH, kNordicHover);
+            AddRect(tx, tabY + tabH - 2.0f, tabW, 2.5f, kNordicAccent);
+        }
+        AddText(tx + 14.0f, tabY + 6.0f, tabW - 24.0f, active ? kNordicAccent : kNordicMuted, tabs[t], 14.0f);
     }
+
+    // Bottom Nordic control hint strip
+    AddRect(x + 1.0f, y + h - 25.0f, w - 2.0f, 24.0f, kNordicHeader);
+    AddRect(x, y + h - 26.0f, w, 1.0f, kNordicRule);
+    AddText(x + pad, y + h - 20.0f, w - pad * 2.0f, kNordicMuted,
+            "[Mouse / L-Stick] Cursor   [Click / A] Select   [1-4 / LB-RB] Tabs   [Arrows / D-Pad] Scroll   [ESC / B] Close", 12.0f);
 
     const float cy = tabY + tabH + 12.0f;
     const float ch = h - (cy - y) - 34.0f;
@@ -1117,8 +1184,13 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
                     rc.right > 0 && rc.bottom > 0) {
                     const int sx = static_cast<int>(pt.x * static_cast<float>(g_width) / rc.right);
                     const int sy = static_cast<int>(pt.y * static_cast<float>(g_height) / rc.bottom);
-                    g_spCursorX = sx;
-                    g_spCursorY = sy;
+                    // Only take over cursor from gamepad when mouse actually moves.
+                    if (sx != g_spPrevMouseX || sy != g_spPrevMouseY || g_spCursorX < 0) {
+                        g_spCursorX = sx;
+                        g_spCursorY = sy;
+                        g_spPrevMouseX = sx;
+                        g_spPrevMouseY = sy;
+                    }
                     const bool lbtn = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
                     const LPARAM lp = MAKELPARAM(pt.x, pt.y);
                     if (lbtn && !g_spPrevLBtn) {
@@ -1145,7 +1217,70 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
             if (pd && !g_spPrevPgDn) { g_fpScroll[g_fpTab] += 6; }
             g_spPrevUp = up; g_spPrevDown = dn; g_spPrevPgUp = pu; g_spPrevPgDn = pd;
 
-            DrawPersistentHud(d, false);
+            // XInput Gamepad navigation inside standalone Profiler
+            EnsureXInput();
+            if (g_xinputGetState) {
+                XInputStateLocal xs = {};
+                if (g_xinputGetState(0, &xs) == 0) {
+                    const DWORD nowMs = GetTickCount();
+                    float dt = (g_gpLastTick != 0 && nowMs > g_gpLastTick) ? (nowMs - g_gpLastTick) / 1000.0f : 0.016f;
+                    if (dt > 0.1f) dt = 0.1f;
+                    g_gpLastTick = nowMs;
+
+                    const WORD btn = xs.Gamepad.wButtons;
+                    const WORD pressed = static_cast<WORD>(btn & ~g_gpPrevButtons);
+                    const WORD released = static_cast<WORD>(g_gpPrevButtons & ~btn);
+                    g_gpPrevButtons = btn;
+
+                    // Left stick moves cursor smoothly
+                    constexpr SHORT kDeadzone = 7849;
+                    float lx = 0.0f, ly = 0.0f;
+                    if (xs.Gamepad.sThumbLX > kDeadzone || xs.Gamepad.sThumbLX < -kDeadzone)
+                        lx = static_cast<float>(xs.Gamepad.sThumbLX) / 32767.0f;
+                    if (xs.Gamepad.sThumbLY > kDeadzone || xs.Gamepad.sThumbLY < -kDeadzone)
+                        ly = -static_cast<float>(xs.Gamepad.sThumbLY) / 32767.0f;
+                    if ((lx != 0.0f || ly != 0.0f) && g_width > 0 && g_height > 0) {
+                        if (g_spCursorX < 0 || g_spCursorY < 0) { g_spCursorX = g_width / 2; g_spCursorY = g_height / 2; }
+                        g_spCursorX += static_cast<int>(lx * 620.0f * dt);
+                        g_spCursorY += static_cast<int>(ly * 620.0f * dt);
+                        if (g_spCursorX < 0) g_spCursorX = 0;
+                        if (g_spCursorY < 0) g_spCursorY = 0;
+                        if (g_spCursorX >= g_width) g_spCursorX = g_width - 1;
+                        if (g_spCursorY >= g_height) g_spCursorY = g_height - 1;
+                    }
+
+                    // LB/RB & D-Pad Left/Right switch tabs
+                    if (pressed & (kGpLB | kGpDpadLeft))  g_fpTab = (g_fpTab + 3) % 4;
+                    if (pressed & (kGpRB | kGpDpadRight)) g_fpTab = (g_fpTab + 1) % 4;
+
+                    // D-Pad Up/Down scroll list
+                    if (pressed & kGpDpadUp)   g_fpScroll[g_fpTab] = (g_fpScroll[g_fpTab] > 2) ? g_fpScroll[g_fpTab] - 2 : 0;
+                    if (pressed & kGpDpadDown) g_fpScroll[g_fpTab] += 2;
+
+                    // B closes Profiler
+                    if (pressed & kGpB) {
+                        ws::g_fullProfilerOpen = false;
+                        g_spPrevLBtn = false;
+                        g_spCursorX = -1;
+                        g_spCursorY = -1;
+                    } else if (g_spCursorX >= 0 && g_spCursorY >= 0) {
+                        HWND gameWnd = GetForegroundWindow();
+                        D3DDEVICE_CREATION_PARAMETERS cp = {};
+                        if (SUCCEEDED(d->GetCreationParameters(&cp)) && cp.hFocusWindow) gameWnd = cp.hFocusWindow;
+                        RECT rc = {};
+                        int cx = g_spCursorX, cy = g_spCursorY;
+                        if (gameWnd && GetClientRect(gameWnd, &rc) && rc.right > 0 && rc.bottom > 0 && g_width > 0 && g_height > 0) {
+                            cx = static_cast<int>(g_spCursorX * static_cast<float>(rc.right) / g_width);
+                            cy = static_cast<int>(g_spCursorY * static_cast<float>(rc.bottom) / g_height);
+                        }
+                        const LPARAM lp = MAKELPARAM(cx, cy);
+                        if (pressed & kGpA)  KHAOS_ProcessWndProc(gameWnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+                        if (released & kGpA) KHAOS_ProcessWndProc(gameWnd, WM_LBUTTONUP, 0, lp);
+                    }
+                }
+            }
+
+            if (ws::g_fullProfilerOpen) DrawPersistentHud(d, false);
         }
     } else if (drawnInKhaos == 0 && ws::g_hudEnabled && !(menuOpen && ws::g_fullProfilerOpen) && d &&
                (ws::g_hudAlwaysVisible || !menuOpen)) {
