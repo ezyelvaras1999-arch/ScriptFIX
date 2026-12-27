@@ -1,4 +1,4 @@
-name: Build ScriptLatencyFixLE (x86)
+name: Build Xarxes (x86)
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
         with:
           arch: x86
 
-      - name: Build ScriptLatencyFixLE.dll
+      - name: Build Xarxes.dll
         shell: pwsh
         run: |
           .\build.ps1
@@ -29,14 +29,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist\SKSE\Plugins | Out-Null
-          Copy-Item build\ScriptLatencyFixLE.dll dist\SKSE\Plugins\
-          Copy-Item build\ScriptLatencyFixLE.pdb dist\SKSE\Plugins\
-          Copy-Item ScriptLatencyFixLE.ini dist\SKSE\Plugins\
-          Copy-Item ScriptLatencyFixLE_Addresses.ini dist\SKSE\Plugins\
-          Compress-Archive -Path dist\SKSE -DestinationPath ScriptLatencyFixLE-Release.zip -Force
+          Copy-Item build\Xarxes.dll dist\SKSE\Plugins\
+          Copy-Item build\Xarxes.pdb dist\SKSE\Plugins\
+          Copy-Item Xarxes.ini dist\SKSE\Plugins\
+          Copy-Item Xarxes_Addresses.ini dist\SKSE\Plugins\
+          Compress-Archive -Path dist\SKSE -DestinationPath Xarxes-Release.zip -Force
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ScriptLatencyFixLE-Release
-          path: ScriptLatencyFixLE-Release.zip
+          name: Xarxes-Release
+          path: Xarxes-Release.zip
