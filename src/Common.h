@@ -494,4 +494,35 @@ extern volatile LONG64 g_slHits;
 extern volatile LONG64 g_slFastMiss;
 extern volatile LONG64 g_slChecks;
 
+// --- ActiveEffectCompareFast LE (ActiveEffectCompareFastLE.cpp) ---------------------------------------------------
+void InstallActiveEffectCompareFast();
+void LogActiveEffectCompareStats();
+extern bool g_aeCompareFastOn;
+extern bool g_aeCompareFastInstalled;
+extern volatile LONG64 g_aecCalls;
+extern volatile LONG64 g_aecFast;
+extern volatile LONG64 g_aecFallback;
+extern volatile LONG64 g_aecChecks;
+
+// --- OverlayFpsHelper LE (OverlayFpsHelperLE.cpp) -----------------------------------------------------------------
+void InitOverlayFpsHelper();
+void ResetOverlayFpsHelper();
+void OverlayFpsHelperTick(DWORD nowMs);
+extern bool g_overlayHelperOn;
+extern volatile LONG g_ovlHidden;
+extern volatile LONG g_ovlActors;
+extern volatile LONG g_ovlShapes;
+extern volatile LONG64 g_ovlCulledTotal;
+extern volatile LONG64 g_ovlShownTotal;
+
+// --- HavokSigCache LE (HavokSigCacheLE.cpp) -----------------------------------------------------------------------
+void InstallHavokSigCache();
+void LogHavokSigCacheStats();
+extern bool g_havokSigCacheOn;
+extern bool g_havokSigCacheInstalled;
+extern volatile LONG64 g_hscCalls;
+extern volatile LONG64 g_hscHits;
+extern volatile LONG64 g_hscMisses;
+extern volatile LONG64 g_hscChecks;
+
 }  // namespace ws
