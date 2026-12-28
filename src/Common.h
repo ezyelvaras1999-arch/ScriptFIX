@@ -425,4 +425,15 @@ extern volatile LONG64 g_scVsMisses;
 extern volatile LONG64 g_scPsHits;
 extern volatile LONG64 g_scPsMisses;
 
+// --- FastStart DirCache LE (FastStartLE.cpp) ----------------------------------------------------------------------
+void InstallFastStart();
+void FastStartRefreshHooks();
+void FastStartAtDataLoaded();
+extern bool g_fastStartOn;
+extern bool g_fastStartActive;
+extern volatile LONG64 g_fsDirHits;
+extern volatile LONG64 g_fsDirMisses;
+extern volatile LONG64 g_fsAttrHits;
+extern volatile LONG64 g_fsAttrMisses;
+
 }  // namespace ws
