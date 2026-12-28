@@ -425,15 +425,30 @@ extern volatile LONG64 g_scVsMisses;
 extern volatile LONG64 g_scPsHits;
 extern volatile LONG64 g_scPsMisses;
 
-// --- FastStart DirCache LE (FastStartLE.cpp) ----------------------------------------------------------------------
-void InstallFastStart();
-void FastStartRefreshHooks();
-void FastStartAtDataLoaded();
-extern bool g_fastStartOn;
-extern bool g_fastStartActive;
-extern volatile LONG64 g_fsDirHits;
-extern volatile LONG64 g_fsDirMisses;
-extern volatile LONG64 g_fsAttrHits;
-extern volatile LONG64 g_fsAttrMisses;
+// --- BootCache LE (BootCacheLE.cpp) ----------------------------------------------------------------------
+void InstallBootCache();
+void BootCacheRefreshHooks();
+void BootCacheAtDataLoaded();
+extern bool g_bootCacheOn;
+extern bool g_bootCacheActive;
+extern volatile LONG64 g_bcDirHits;
+extern volatile LONG64 g_bcDirMisses;
+extern volatile LONG64 g_bcAttrHits;
+extern volatile LONG64 g_bcAttrMisses;
+
+// --- DynamicCastCache LE (DynamicCastCacheLE.cpp) -----------------------------------------------------------------
+void InstallDynamicCastCache();
+void DynamicCastCacheAtDataLoaded();
+extern bool g_dynCastCacheOn;
+extern bool g_dynCastCacheInstalled;
+extern volatile LONG64 g_dcHits;
+extern volatile LONG64 g_dcMisses;
+
+// --- EsmBgPrefetch LE (EsmBgPrefetchLE.cpp) -----------------------------------------------------------------------
+void StartEsmBgPrefetch();
+void StopEsmBgPrefetch();
+extern bool g_esmPrefetchOn;
+extern volatile LONG64 g_esmPrefetchBytes;
+extern volatile LONG g_esmPrefetchFiles;
 
 }  // namespace ws

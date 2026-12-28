@@ -241,15 +241,17 @@ void __cdecl OnMessage(Message* msg) {
     if (msg->type == 8) {  // kDataLoaded
         g_dataLoaded = true;
         Install();
-        FastStartAtDataLoaded();
+        BootCacheAtDataLoaded();
+        StopEsmBgPrefetch();
+        DynamicCastCacheAtDataLoaded();
     }
     if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); }  // kPreLoadGame, kNewGame
     if (msg->type == 3 || msg->type == 7) {                       // kPostLoadGame, kNewGame
         if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
         CheckWatchedSites();
     }
-    if (msg->type == 0) FastStartRefreshHooks();                // kPostLoad
-    if (msg->type == 1) { FastStartRefreshHooks(); FastModeAtPostPostLoad(); }  // kPostPostLoad
+    if (msg->type == 0) BootCacheRefreshHooks();                // kPostLoad
+    if (msg->type == 1) { BootCacheRefreshHooks(); FastModeAtPostPostLoad(); }  // kPostPostLoad
 }
 }  // namespace
 }  // namespace ws
@@ -336,7 +338,9 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     }
     FastModeAtLoad();
     InstallLongStringFix();
-    InstallFastStart();
+    InstallBootCache();
+    InstallDynamicCastCache();
+    StartEsmBgPrefetch();
     return true;
 }
 }
