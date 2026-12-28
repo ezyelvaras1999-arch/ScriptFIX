@@ -244,6 +244,10 @@ void __cdecl OnMessage(Message* msg) {
         BootCacheAtDataLoaded();
         StopEsmBgPrefetch();
         DynamicCastCacheAtDataLoaded();
+        EnableParentIndexAtDataLoaded();
+        IniSettingGetFastAtDataLoaded();
+        RegionListFastAtDataLoaded();
+        SourceListFastAtDataLoaded();
     }
     if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); }  // kPreLoadGame, kNewGame
     if (msg->type == 3 || msg->type == 7) {                       // kPostLoadGame, kNewGame
@@ -340,6 +344,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     InstallLongStringFix();
     InstallBootCache();
     InstallDynamicCastCache();
+    InstallEnableParentIndex();
+    InstallIniSettingGetFast();
+    InstallRegionListFast();
+    InstallSourceListFast();
     StartEsmBgPrefetch();
     return true;
 }

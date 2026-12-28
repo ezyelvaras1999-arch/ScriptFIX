@@ -451,4 +451,47 @@ extern bool g_esmPrefetchOn;
 extern volatile LONG64 g_esmPrefetchBytes;
 extern volatile LONG g_esmPrefetchFiles;
 
+// --- EnableParentIndex LE (EnableParentIndexLE.cpp) ---------------------------------------------------------------
+void InstallEnableParentIndex();
+void EnableParentIndexAtDataLoaded();
+extern bool g_enableParentIdxOn;
+extern bool g_enableParentIdxInstalled;
+extern volatile LONG64 g_epiHits;
+extern volatile LONG64 g_epiFastIns;
+extern volatile LONG64 g_epiRebuilds;
+
+// --- IniSettingGetFast LE (IniSettingGetFastLE.cpp) ---------------------------------------------------------------
+void InstallIniSettingGetFast();
+void IniSettingGetFastAtDataLoaded();
+extern bool g_iniGetFastOn;
+extern bool g_iniGetFastInstalled;
+extern volatile LONG64 g_igfCalls;
+extern volatile LONG64 g_igfHits;
+extern volatile LONG64 g_igfRebuilds;
+extern volatile LONG64 g_igfChecks;
+extern volatile LONG64 g_igfAddFast;
+extern volatile LONG64 g_igfAddDups;
+
+// --- RegionListFast LE (RegionListFastLE.cpp) ---------------------------------------------------------------------
+void InstallRegionListFast();
+void RegionListFastAtDataLoaded();
+extern bool g_regionListFastOn;
+extern bool g_regionListFastInstalled;
+extern volatile LONG64 g_rlCalls;
+extern volatile LONG64 g_rlHits;
+extern volatile LONG64 g_rlMisses;
+extern volatile LONG64 g_rlRebuilds;
+extern volatile LONG64 g_rlChecks;
+
+// --- SourceListFast LE (SourceListFastLE.cpp) ---------------------------------------------------------------------
+void InstallSourceListFast();
+void SourceListFastAtDataLoaded();
+extern bool g_sourceListFastOn;
+extern bool g_sourceListFastInstalled;
+extern volatile LONG64 g_slCalls;
+extern volatile LONG64 g_slAlready;
+extern volatile LONG64 g_slHits;
+extern volatile LONG64 g_slFastMiss;
+extern volatile LONG64 g_slChecks;
+
 }  // namespace ws
