@@ -31,28 +31,65 @@ uintptr_t g_getPlaceVa = 0;
 uintptr_t g_cont[4] = {};
 uintptr_t g_bad[4]  = {};
 
-#define DEFINE_BP_GUARD(IDX)                                \
-__declspec(naked) void BrokenPathGuard##IDX() {             \
-    __asm {                                                 \
-        call dword ptr [g_getPlaceVa]                       \
-        test eax, eax                                       \
-        jz   bad_path                                       \
-        cmp  dword ptr [eax], 0                             \
-        jz   bad_path                                       \
-        jmp  dword ptr [g_cont + (IDX) * 4]                 \
-    bad_path:                                               \
-        lock add dword ptr [g_brokenPathsAvoided], 1        \
-        xor  al, al                                         \
-        jmp  dword ptr [g_bad + (IDX) * 4]                  \
-    }                                                       \
+__declspec(naked) void BrokenPathGuard0() {
+    __asm {
+        call dword ptr [g_getPlaceVa]
+        test eax, eax
+        jz   bad_path0
+        cmp  dword ptr [eax], 0
+        jz   bad_path0
+        jmp  dword ptr [g_cont + 0]
+    bad_path0:
+        lock add dword ptr [g_brokenPathsAvoided], 1
+        xor  al, al
+        jmp  dword ptr [g_bad + 0]
+    }
 }
 
-DEFINE_BP_GUARD(0)
-DEFINE_BP_GUARD(1)
-DEFINE_BP_GUARD(2)
-DEFINE_BP_GUARD(3)
+__declspec(naked) void BrokenPathGuard1() {
+    __asm {
+        call dword ptr [g_getPlaceVa]
+        test eax, eax
+        jz   bad_path1
+        cmp  dword ptr [eax], 0
+        jz   bad_path1
+        jmp  dword ptr [g_cont + 4]
+    bad_path1:
+        lock add dword ptr [g_brokenPathsAvoided], 1
+        xor  al, al
+        jmp  dword ptr [g_bad + 4]
+    }
+}
 
-#undef DEFINE_BP_GUARD
+__declspec(naked) void BrokenPathGuard2() {
+    __asm {
+        call dword ptr [g_getPlaceVa]
+        test eax, eax
+        jz   bad_path2
+        cmp  dword ptr [eax], 0
+        jz   bad_path2
+        jmp  dword ptr [g_cont + 8]
+    bad_path2:
+        lock add dword ptr [g_brokenPathsAvoided], 1
+        xor  al, al
+        jmp  dword ptr [g_bad + 8]
+    }
+}
+
+__declspec(naked) void BrokenPathGuard3() {
+    __asm {
+        call dword ptr [g_getPlaceVa]
+        test eax, eax
+        jz   bad_path3
+        cmp  dword ptr [eax], 0
+        jz   bad_path3
+        jmp  dword ptr [g_cont + 12]
+    bad_path3:
+        lock add dword ptr [g_brokenPathsAvoided], 1
+        xor  al, al
+        jmp  dword ptr [g_bad + 12]
+    }
+}
 
 struct SiteSpec {
     uintptr_t   callRva;
