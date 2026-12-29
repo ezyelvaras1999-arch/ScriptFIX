@@ -311,7 +311,7 @@ void DumpHangStack(DWORD idleMs) {
         int count;
         uintptr_t addrs[16];
     };
-    static WorkerDump dumps[32];
+    static WorkerDump dumps[128];
     int dumpCount = 0;
     int seenWorkers = 0;
 
@@ -324,7 +324,7 @@ void DumpHangStack(DWORD idleMs) {
                 if (te.th32OwnerProcessID != pid) continue;
                 if (te.th32ThreadID == g_mainTid || te.th32ThreadID == selfTid) continue;
                 ++seenWorkers;
-                if (dumpCount >= 32) continue;
+                if (dumpCount >= 128) continue;
 
                 HANDLE ht = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION,
                                        FALSE, te.th32ThreadID);
@@ -349,6 +349,7 @@ void DumpHangStack(DWORD idleMs) {
 
     AcquireSRWLockShared(&g_dllLock);
     int interesting = 0;
+    int idleBsJobs = 0;
     for (int t = 0; t < dumpCount; ++t) {
         const WorkerDump& d = dumps[t];
         bool hasGameOrMod = false;
@@ -360,9 +361,18 @@ void DumpHangStack(DWORD idleMs) {
             }
         }
         if (!hasGameOrMod) continue;
+        // Collapse identical idle BSJobs waits (TESV.exe+0x65AEAC) so active/deadlocked threads stand out
+        if (d.count == 3 && d.addrs[2] == g_exe + 0x65AEAC) {
+            ++idleBsJobs;
+            continue;
+        }
         ++interesting;
-        Line("[HANG WORKER] tid=%lu (%d frames)", static_cast<unsigned long>(d.tid), d.count);
-        const int maxF = (d.count < 8) ? d.count : 8;
+        const int mi0 = LookupModuleIdxLocked(d.addrs[0]);
+        const bool isSpin = (mi0 >= 0 && _stricmp(g_mods[mi0].name, "ntdll.dll") != 0 &&
+                             _stricmp(g_mods[mi0].name, "win32u.dll") != 0);
+        Line("[HANG WORKER]%s tid=%lu (%d frames)", isSpin ? " [ACTIVE/SPIN]" : "",
+             static_cast<unsigned long>(d.tid), d.count);
+        const int maxF = (d.count < 12) ? d.count : 12;
         for (int i = 0; i < maxF; ++i) {
             const uintptr_t addr = d.addrs[i];
             const int mi = LookupModuleIdxLocked(addr);
@@ -374,7 +384,7 @@ void DumpHangStack(DWORD idleMs) {
             }
         }
     }
-    Line("[HANG WORKERS] dumped=%d/%d interesting=%d", dumpCount, seenWorkers, interesting);
+    Line("[HANG WORKERS] dumped=%d/%d interesting=%d idleBsJobs=%d", dumpCount, seenWorkers, interesting, idleBsJobs);
     ReleaseSRWLockShared(&g_dllLock);
 
     PushLogEvent(lkError, static_cast<float>(idleMs), "HANG %.1fs em %s", idleMs / 1000.0f, firstSym);

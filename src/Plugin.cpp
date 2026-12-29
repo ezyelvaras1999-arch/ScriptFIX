@@ -190,6 +190,10 @@ DWORD WINAPI CountsLoop(void*) {
             Line("lights calls=%lld deadCulled=%lld transitions=%lld",
                  g_ldCalls, g_ldDeadCulled, g_ldTransitions);
         }
+        if (g_spellEventDeferInstalled || g_spellHitFixInstalled) {
+            Line("spells defer=%lld drained=%lld hitWait=%lld hitGaveUp=%ld",
+                 g_spellEventDeferred, g_spellEventDrained, g_spellHitLockWaits, g_spellHitLockGaveUp);
+        }
     }
 }
 
