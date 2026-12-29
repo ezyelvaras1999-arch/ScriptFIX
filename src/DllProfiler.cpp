@@ -302,6 +302,81 @@ void DumpHangStack(DWORD idleMs) {
         }
     }
     ReleaseSRWLockShared(&g_dllLock);
+
+    // Dump worker-thread stacks to pinpoint deadlocked JobListManager / mod threads.
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD selfTid = GetCurrentThreadId();
+    struct WorkerDump {
+        DWORD tid;
+        int count;
+        uintptr_t addrs[16];
+    };
+    static WorkerDump dumps[32];
+    int dumpCount = 0;
+    int seenWorkers = 0;
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te = {};
+        te.dwSize = sizeof(te);
+        if (Thread32First(snap, &te)) {
+            do {
+                if (te.th32OwnerProcessID != pid) continue;
+                if (te.th32ThreadID == g_mainTid || te.th32ThreadID == selfTid) continue;
+                ++seenWorkers;
+                if (dumpCount >= 32) continue;
+
+                HANDLE ht = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION,
+                                       FALSE, te.th32ThreadID);
+                if (!ht) continue;
+                if (SuspendThread(ht) != static_cast<DWORD>(-1)) {
+                    CONTEXT wctx = {};
+                    wctx.ContextFlags = CONTEXT_CONTROL;
+                    if (GetThreadContext(ht, &wctx)) {
+                        WorkerDump& d = dumps[dumpCount];
+                        d.tid = te.th32ThreadID;
+                        d.count = 0;
+                        SafeSampleStack(wctx, d.addrs, d.count);
+                        if (d.count > 0) ++dumpCount;
+                    }
+                    ResumeThread(ht);
+                }
+                CloseHandle(ht);
+            } while (Thread32Next(snap, &te));
+        }
+        CloseHandle(snap);
+    }
+
+    AcquireSRWLockShared(&g_dllLock);
+    int interesting = 0;
+    for (int t = 0; t < dumpCount; ++t) {
+        const WorkerDump& d = dumps[t];
+        bool hasGameOrMod = false;
+        for (int i = 0; i < d.count; ++i) {
+            const int mi = LookupModuleIdxLocked(d.addrs[i]);
+            if (mi >= 0 && (g_mods[mi].bucket == 0 || g_mods[mi].bucket == 1)) {
+                hasGameOrMod = true;
+                break;
+            }
+        }
+        if (!hasGameOrMod) continue;
+        ++interesting;
+        Line("[HANG WORKER] tid=%lu (%d frames)", static_cast<unsigned long>(d.tid), d.count);
+        const int maxF = (d.count < 8) ? d.count : 8;
+        for (int i = 0; i < maxF; ++i) {
+            const uintptr_t addr = d.addrs[i];
+            const int mi = LookupModuleIdxLocked(addr);
+            if (mi >= 0) {
+                Line("  #%02d %s+0x%X (0x%08X)", i, g_mods[mi].name,
+                     static_cast<unsigned>(addr - g_mods[mi].base), static_cast<unsigned>(addr));
+            } else {
+                Line("  #%02d 0x%08X", i, static_cast<unsigned>(addr));
+            }
+        }
+    }
+    Line("[HANG WORKERS] dumped=%d/%d interesting=%d", dumpCount, seenWorkers, interesting);
+    ReleaseSRWLockShared(&g_dllLock);
+
     PushLogEvent(lkError, static_cast<float>(idleMs), "HANG %.1fs em %s", idleMs / 1000.0f, firstSym);
 }
 

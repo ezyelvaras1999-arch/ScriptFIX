@@ -562,6 +562,14 @@ extern bool g_spellHitFixInstalled;
 extern volatile LONG64 g_spellHitLockWaits;
 extern volatile LONG   g_spellHitLockGaveUp;
 
+// --- SpellEventDefer LE (SpellEventDeferLE.cpp) -------------------------------------------------------------------
+void InstallSpellEventDefer();
+void DrainDeferredSpellEvents();
+extern bool g_spellEventDeferOn;
+extern bool g_spellEventDeferInstalled;
+extern volatile LONG64 g_spellEventDeferred;
+extern volatile LONG64 g_spellEventDrained;
+
 // --- BrokenPathFix LE (BrokenPathFixLE.cpp) -----------------------------------------------------------------------
 void InstallBrokenPathFix();
 extern bool g_brokenPathFixOn;

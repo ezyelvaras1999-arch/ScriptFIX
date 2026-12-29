@@ -366,6 +366,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     InstallSlowMotionLoadFix();
     InstallCellOffsetFast();
     InstallSpellHitCrashFix();
+    InstallSpellEventDefer();
     InstallBrokenPathFix();
     StartEsmBgPrefetch();
     return true;

@@ -579,6 +579,7 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
     }
 
     OverlayFpsHelperTick(GetTickCount());
+    DrainDeferredSpellEvents();
 
     if (g_origProcessListsUpdate) {
         g_origProcessListsUpdate(self);
