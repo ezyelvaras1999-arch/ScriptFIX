@@ -576,4 +576,10 @@ extern bool g_brokenPathFixOn;
 extern bool g_brokenPathFixInstalled;
 extern volatile LONG g_brokenPathsAvoided;
 
+// --- AnimEventGuard LE (AnimEventGuardLE.cpp) ---------------------------------------------------------------------
+void InstallAnimEventGuard();
+extern bool g_animEventGuardOn;
+extern bool g_animEventGuardInstalled;
+extern volatile LONG g_animEventCaught;
+
 }  // namespace ws

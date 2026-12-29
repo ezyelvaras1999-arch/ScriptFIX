@@ -31,7 +31,7 @@ namespace {
 
 // --- Configuration & Cache Format ------------------------------------------------------------------
 constexpr uint32_t kCacheMagic   = 0x43425858u;  // "XXBC"
-constexpr uint32_t kCacheVersion = 1u;
+constexpr uint32_t kCacheVersion = 2u;
 constexpr uintptr_t kVirtHandleBase = 0x7F100000u;
 constexpr uintptr_t kVirtHandleMask = 0xFFFF0000u;
 
@@ -39,6 +39,7 @@ struct CacheHeader {
     uint32_t magic;
     uint32_t version;
     uint64_t dataPathHash;
+    uint64_t envFingerprint;
     uint32_t dirCount;
     uint32_t reserved;
 };
@@ -89,8 +90,10 @@ struct ExtraAttrEntry {
 };
 std::unordered_map<std::wstring, ExtraAttrEntry> g_extraAttrs;
 
-std::wstring g_dataPrefix;  // e.g. L"c:\\...\\skyrim\\data\\" (lower-case, trailing backslash)
-std::wstring g_cachePath;   // %LOCALAPPDATA%\Xarxes\BootCache.bin
+std::wstring g_dataPrefix;    // e.g. L"c:\\...\\skyrim\\data\\" (lower-case, trailing backslash)
+std::wstring g_cachePath;     // %LOCALAPPDATA%\Xarxes\BootCache.bin
+uint64_t g_envFingerprint = 0;
+bool g_mo2Detected = false;
 bool g_replayMode = false;
 bool g_dirty = false;
 bool g_initialized = false;
@@ -122,12 +125,123 @@ FnGetFileAttributesA   oGetFileAttributesA   = nullptr;
 FnGetFileAttributesExA oGetFileAttributesExA = nullptr;
 
 // --- Helpers ---------------------------------------------------------------------------------------
-inline uint64_t Fnv1a64(const void* data, size_t len) {
+inline uint64_t Fnv1a64Update(uint64_t h, const void* data, size_t len) {
     const auto* p = static_cast<const uint8_t*>(data);
-    uint64_t h = 14695981039346656037ULL;
     for (size_t i = 0; i < len; ++i) {
         h ^= p[i];
         h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+inline uint64_t Fnv1a64(const void* data, size_t len) {
+    return Fnv1a64Update(14695981039346656037ULL, data, len);
+}
+
+// Fast stack-based normalization (zero heap allocation on hot GetFileAttributes path).
+bool NormalizePathToStack(const wchar_t* raw, wchar_t* buf, size_t cap, size_t& outLen) {
+    outLen = 0;
+    if (!raw || !raw[0] || !buf || cap < 2) return false;
+    size_t len = 0;
+    bool prevSlash = false;
+    for (const wchar_t* p = raw; *p; ++p) {
+        wchar_t ch = *p;
+        if (ch == L'/') ch = L'\\';
+        if (ch == L'\\') {
+            if (prevSlash && len > 1) continue;
+            prevSlash = true;
+        } else {
+            prevSlash = false;
+            ch = static_cast<wchar_t>(towlower(ch));
+        }
+        if (len + 1 >= cap) return false;
+        buf[len++] = ch;
+    }
+    while (len > 3 && buf[len - 1] == L'\\') --len;
+    buf[len] = L'\0';
+    outLen = len;
+    return len > 0;
+}
+
+bool WideFromAcpStack(const char* s, wchar_t* buf, size_t cap, size_t& outLen) {
+    outLen = 0;
+    if (!s || !s[0] || !buf || cap < 2) return false;
+    const int written = MultiByteToWideChar(CP_ACP, 0, s, -1, buf, static_cast<int>(cap));
+    if (written <= 1) return false;
+    outLen = static_cast<size_t>(written - 1);
+    return true;
+}
+
+bool IsUnderDataDirSpan(const wchar_t* norm, size_t len) {
+    if (g_dataPrefix.empty() || !norm) return false;
+    const size_t pLen = g_dataPrefix.size();
+    if (len + 1 == pLen) {
+        return std::wcsncmp(norm, g_dataPrefix.c_str(), len) == 0;
+    }
+    return len >= pLen && std::wcsncmp(norm, g_dataPrefix.c_str(), pLen) == 0;
+}
+
+bool SplitDirAndNameSpan(const wchar_t* norm, size_t len, size_t& outDirLen,
+                         const wchar_t*& outName, size_t& outNameLen) {
+    if (!norm || len < 4) return false;
+    size_t slash = len;
+    while (slash > 0 && norm[slash - 1] != L'\\') --slash;
+    if (slash <= 2 || slash >= len) return false;
+    outDirLen = slash - 1;
+    outName = norm + slash;
+    outNameLen = len - slash;
+    return outDirLen > 0 && outNameLen > 0;
+}
+
+void HashFileMeta(uint64_t& h, const wchar_t* path) {
+    if (!oGetFileAttributesExW || !path || !path[0]) return;
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!oGetFileAttributesExW(path, GetFileExInfoStandard, &data)) {
+        const uint8_t missing = 0;
+        h = Fnv1a64Update(h, &missing, sizeof(missing));
+        return;
+    }
+    const uint8_t present = 1;
+    h = Fnv1a64Update(h, &present, sizeof(present));
+    h = Fnv1a64Update(h, &data.dwFileAttributes, sizeof(data.dwFileAttributes));
+    h = Fnv1a64Update(h, &data.ftLastWriteTime, sizeof(data.ftLastWriteTime));
+    h = Fnv1a64Update(h, &data.nFileSizeHigh, sizeof(data.nFileSizeHigh));
+    h = Fnv1a64Update(h, &data.nFileSizeLow, sizeof(data.nFileSizeLow));
+}
+
+// Lightweight SkyrimFastStart v1.0.2-style change detection:
+// tracks plugins.txt, loadorder.txt, vortex.deployment.json, and Data\interface\.
+uint64_t ComputeEnvFingerprint(const std::wstring& dataPrefix, const wchar_t* localAppData) {
+    uint64_t h = 14695981039346656037ULL;
+    if (localAppData && localAppData[0]) {
+        const std::wstring skyrimLocal = std::wstring(localAppData) + L"\\Skyrim\\";
+        HashFileMeta(h, (skyrimLocal + L"plugins.txt").c_str());
+        HashFileMeta(h, (skyrimLocal + L"loadorder.txt").c_str());
+    }
+    // Check Vortex deployment manifest in Data\.
+    HashFileMeta(h, (dataPrefix + L"vortex.deployment.json").c_str());
+    if (dataPrefix.size() > 6 && oFindFirstFileW && oFindNextFileW && oFindClose) {
+        const std::wstring ifacePattern = dataPrefix + L"interface\\*";
+        WIN32_FIND_DATAW fd{};
+        HANDLE fh = oFindFirstFileW(ifacePattern.c_str(), &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            std::vector<std::wstring> names;
+            do {
+                if (fd.cFileName[0] == L'.' &&
+                    (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
+                    continue;
+                }
+                names.emplace_back(fd.cFileName);
+                h = Fnv1a64Update(h, &fd.dwFileAttributes, sizeof(fd.dwFileAttributes));
+                h = Fnv1a64Update(h, &fd.ftLastWriteTime, sizeof(fd.ftLastWriteTime));
+                h = Fnv1a64Update(h, &fd.nFileSizeLow, sizeof(fd.nFileSizeLow));
+            } while (oFindNextFileW(fh, &fd));
+            oFindClose(fh);
+            std::sort(names.begin(), names.end());
+            for (const auto& n : names) {
+                h = Fnv1a64Update(h, n.data(), n.size() * sizeof(wchar_t));
+            }
+        }
     }
     return h;
 }
@@ -329,6 +443,7 @@ bool LoadCacheFromDisk() {
               hdr.magic == kCacheMagic &&
               hdr.version == kCacheVersion &&
               hdr.dataPathHash == expectedHash &&
+              hdr.envFingerprint == g_envFingerprint &&
               hdr.dirCount < 200000u;
 
     std::unordered_map<std::wstring, CachedDir> loaded;
@@ -392,7 +507,9 @@ bool SaveCacheToDisk() {
     hdr.magic = kCacheMagic;
     hdr.version = kCacheVersion;
     hdr.dataPathHash = Fnv1a64(g_dataPrefix.data(), g_dataPrefix.size() * sizeof(wchar_t));
+    hdr.envFingerprint = g_envFingerprint;
     hdr.dirCount = static_cast<uint32_t>(g_dirs.size());
+    hdr.reserved = 0;
 
     bool ok = bw.Write(&hdr, sizeof(hdr));
     for (const auto& kv : g_dirs) {
@@ -536,22 +653,27 @@ void RecordNext(HANDLE realH, BOOL ok, DWORD lastErr, const WIN32_FIND_DATAW* en
     ReleaseSRWLockExclusive(&g_cacheLock);
 }
 
-bool LookupCachedAttr(const wchar_t* rawPath, CachedEntry& outEntry, bool& outFound) {
+bool LookupCachedAttrFast(const wchar_t* norm, size_t normLen, CachedEntry& outEntry, bool& outFound) {
     outFound = false;
-    if (!g_bootCacheActive || !rawPath || !rawPath[0]) return false;
-    const std::wstring norm = NormalizeLower(rawPath);
-    std::wstring dirKey, name;
-    if (!SplitDirAndPattern(norm, dirKey, name)) return false;
-    if (!IsUnderDataDir(dirKey)) return false;
+    if (!g_bootCacheActive || !norm || normLen == 0) return false;
+    size_t dirLen = 0, nameLen = 0;
+    const wchar_t* namePtr = nullptr;
+    if (!SplitDirAndNameSpan(norm, normLen, dirLen, namePtr, nameLen)) return false;
+    if (!IsUnderDataDirSpan(norm, dirLen)) return false;
+
+    thread_local std::wstring tl_dirKey;
+    thread_local std::wstring tl_name;
+    tl_dirKey.assign(norm, dirLen);
+    tl_name.assign(namePtr, nameLen);
 
     AcquireSRWLockShared(&g_cacheLock);
-    const auto dit = g_dirs.find(dirKey);
+    const auto dit = g_dirs.find(tl_dirKey);
     if (dit == g_dirs.end()) {
         ReleaseSRWLockShared(&g_cacheLock);
         InterlockedIncrement64(&g_bcAttrMisses);
         return false;
     }
-    const auto eit = dit->second.index.find(name);
+    const auto eit = dit->second.index.find(tl_name);
     if (eit != dit->second.index.end()) {
         outEntry = dit->second.entries[eit->second];
         outFound = true;
@@ -736,43 +858,54 @@ BOOL WINAPI hkFindClose(HANDLE h) {
 
 DWORD WINAPI hkGetFileAttributesW(LPCWSTR lpFileName) {
     if (!g_bootCacheActive || !lpFileName || !lpFileName[0]) return oGetFileAttributesW(lpFileName);
+    wchar_t normBuf[520];
+    size_t normLen = 0;
+    const bool stacked = NormalizePathToStack(lpFileName, normBuf, 520, normLen);
     CachedEntry e;
     bool found = false;
-    if (LookupCachedAttr(lpFileName, e, found)) {
+    if (stacked && LookupCachedAttrFast(normBuf, normLen, e, found)) {
         if (!found) { SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_FILE_ATTRIBUTES; }
         return e.attributes;
     }
-    const std::wstring norm = NormalizeLower(lpFileName);
+    thread_local std::wstring tl_norm;
+    if (stacked) tl_norm.assign(normBuf, normLen);
+    else tl_norm = NormalizeLower(lpFileName);
     ExtraAttrEntry ex;
-    if (LookupExtraAttr(norm, false, ex)) {
+    if (LookupExtraAttr(tl_norm, false, ex)) {
         if (!ex.exists) SetLastError(ex.lastError);
         return ex.attributes;
     }
     const DWORD res = oGetFileAttributesW(lpFileName);
     const DWORD err = (res == INVALID_FILE_ATTRIBUTES) ? GetLastError() : 0;
-    StoreExtraAttrBasic(norm, res, err);
+    StoreExtraAttrBasic(tl_norm, res, err);
     if (res == INVALID_FILE_ATTRIBUTES) SetLastError(err);
     return res;
 }
 
 DWORD WINAPI hkGetFileAttributesA(LPCSTR lpFileName) {
     if (!g_bootCacheActive || !lpFileName || !lpFileName[0]) return oGetFileAttributesA(lpFileName);
-    const std::wstring wPath = ToWideAcp(lpFileName);
+    wchar_t wideBuf[520];
+    wchar_t normBuf[520];
+    size_t wideLen = 0, normLen = 0;
+    const bool stacked = WideFromAcpStack(lpFileName, wideBuf, 520, wideLen) &&
+                         NormalizePathToStack(wideBuf, normBuf, 520, normLen);
     CachedEntry e;
     bool found = false;
-    if (LookupCachedAttr(wPath.c_str(), e, found)) {
+    if (stacked && LookupCachedAttrFast(normBuf, normLen, e, found)) {
         if (!found) { SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_FILE_ATTRIBUTES; }
         return e.attributes;
     }
-    const std::wstring norm = NormalizeLower(wPath);
+    thread_local std::wstring tl_norm;
+    if (stacked) tl_norm.assign(normBuf, normLen);
+    else tl_norm = NormalizeLower(ToWideAcp(lpFileName));
     ExtraAttrEntry ex;
-    if (LookupExtraAttr(norm, false, ex)) {
+    if (LookupExtraAttr(tl_norm, false, ex)) {
         if (!ex.exists) SetLastError(ex.lastError);
         return ex.attributes;
     }
     const DWORD res = oGetFileAttributesA(lpFileName);
     const DWORD err = (res == INVALID_FILE_ATTRIBUTES) ? GetLastError() : 0;
-    StoreExtraAttrBasic(norm, res, err);
+    StoreExtraAttrBasic(tl_norm, res, err);
     if (res == INVALID_FILE_ATTRIBUTES) SetLastError(err);
     return res;
 }
@@ -780,9 +913,12 @@ DWORD WINAPI hkGetFileAttributesA(LPCSTR lpFileName) {
 BOOL WINAPI hkGetFileAttributesExW(LPCWSTR lpFileName, GET_FILEEX_INFO_LEVELS infoLevel, LPVOID lpFileInfo) {
     if (!g_bootCacheActive || infoLevel != GetFileExInfoStandard || !lpFileInfo || !lpFileName || !lpFileName[0])
         return oGetFileAttributesExW(lpFileName, infoLevel, lpFileInfo);
+    wchar_t normBuf[520];
+    size_t normLen = 0;
+    const bool stacked = NormalizePathToStack(lpFileName, normBuf, 520, normLen);
     CachedEntry e;
     bool found = false;
-    if (LookupCachedAttr(lpFileName, e, found)) {
+    if (stacked && LookupCachedAttrFast(normBuf, normLen, e, found)) {
         if (!found) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
         auto* out = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo);
         out->dwFileAttributes = e.attributes;
@@ -793,16 +929,18 @@ BOOL WINAPI hkGetFileAttributesExW(LPCWSTR lpFileName, GET_FILEEX_INFO_LEVELS in
         out->nFileSizeLow = e.nFileSizeLow;
         return TRUE;
     }
-    const std::wstring norm = NormalizeLower(lpFileName);
+    thread_local std::wstring tl_norm;
+    if (stacked) tl_norm.assign(normBuf, normLen);
+    else tl_norm = NormalizeLower(lpFileName);
     ExtraAttrEntry ex;
-    if (LookupExtraAttr(norm, true, ex)) {
+    if (LookupExtraAttr(tl_norm, true, ex)) {
         if (!ex.exists) { SetLastError(ex.lastError); return FALSE; }
         *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo) = ex.full;
         return TRUE;
     }
     const BOOL ok = oGetFileAttributesExW(lpFileName, infoLevel, lpFileInfo);
     const DWORD err = ok ? 0 : GetLastError();
-    StoreExtraAttrFull(norm, ok, static_cast<const WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo), err);
+    StoreExtraAttrFull(tl_norm, ok, static_cast<const WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo), err);
     if (!ok) SetLastError(err);
     return ok;
 }
@@ -810,10 +948,14 @@ BOOL WINAPI hkGetFileAttributesExW(LPCWSTR lpFileName, GET_FILEEX_INFO_LEVELS in
 BOOL WINAPI hkGetFileAttributesExA(LPCSTR lpFileName, GET_FILEEX_INFO_LEVELS infoLevel, LPVOID lpFileInfo) {
     if (!g_bootCacheActive || infoLevel != GetFileExInfoStandard || !lpFileInfo || !lpFileName || !lpFileName[0])
         return oGetFileAttributesExA(lpFileName, infoLevel, lpFileInfo);
-    const std::wstring wPath = ToWideAcp(lpFileName);
+    wchar_t wideBuf[520];
+    wchar_t normBuf[520];
+    size_t wideLen = 0, normLen = 0;
+    const bool stacked = WideFromAcpStack(lpFileName, wideBuf, 520, wideLen) &&
+                         NormalizePathToStack(wideBuf, normBuf, 520, normLen);
     CachedEntry e;
     bool found = false;
-    if (LookupCachedAttr(wPath.c_str(), e, found)) {
+    if (stacked && LookupCachedAttrFast(normBuf, normLen, e, found)) {
         if (!found) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
         auto* out = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo);
         out->dwFileAttributes = e.attributes;
@@ -824,16 +966,18 @@ BOOL WINAPI hkGetFileAttributesExA(LPCSTR lpFileName, GET_FILEEX_INFO_LEVELS inf
         out->nFileSizeLow = e.nFileSizeLow;
         return TRUE;
     }
-    const std::wstring norm = NormalizeLower(wPath);
+    thread_local std::wstring tl_norm;
+    if (stacked) tl_norm.assign(normBuf, normLen);
+    else tl_norm = NormalizeLower(ToWideAcp(lpFileName));
     ExtraAttrEntry ex;
-    if (LookupExtraAttr(norm, true, ex)) {
+    if (LookupExtraAttr(tl_norm, true, ex)) {
         if (!ex.exists) { SetLastError(ex.lastError); return FALSE; }
         *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo) = ex.full;
         return TRUE;
     }
     const BOOL ok = oGetFileAttributesExA(lpFileName, infoLevel, lpFileInfo);
     const DWORD err = ok ? 0 : GetLastError();
-    StoreExtraAttrFull(norm, ok, static_cast<const WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo), err);
+    StoreExtraAttrFull(tl_norm, ok, static_cast<const WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInfo), err);
     if (!ok) SetLastError(err);
     return ok;
 }
@@ -953,22 +1097,29 @@ void InstallBootCache() {
     g_dataPrefix = NormalizeLower(dir.substr(0, slash + 1) + L"Data\\");
     if (g_dataPrefix.empty() || g_dataPrefix.back() != L'\\') g_dataPrefix.push_back(L'\\');
 
-    // Resolve %LOCALAPPDATA%\Xarxes\BootCache.bin.
+    // Resolve %LOCALAPPDATA%\Xarxes\BootCache.bin and compute lightweight env fingerprint.
     wchar_t* localAppData = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &localAppData))) {
         g_cachePath = std::wstring(localAppData) + L"\\Xarxes\\BootCache.bin";
+        g_envFingerprint = ComputeEnvFingerprint(g_dataPrefix, localAppData);
         CoTaskMemFree(localAppData);
+    } else {
+        g_envFingerprint = ComputeEnvFingerprint(g_dataPrefix, nullptr);
     }
+    g_mo2Detected = (GetModuleHandleW(L"usvfs_x86.dll") != nullptr);
 
     g_replayMode = LoadCacheFromDisk();
     g_bootCacheActive = true;
     const uint32_t patched = PatchAllLoadedModules();
 
-    Line("[BootCache] LIVE (%s mode, dirs=%u, loadMs=%llu, iatSlots=%u, cache=%ls)",
+    Line("[BootCache] LIVE (%s mode, v%u, mo2=%d, dirs=%u, loadMs=%llu, iatSlots=%u, fp=%016llX, cache=%ls)",
          g_replayMode ? "REPLAY" : "RECORD",
+         kCacheVersion,
+         g_mo2Detected ? 1 : 0,
          static_cast<uint32_t>(g_dirs.size()),
          g_loadMs,
          patched,
+         static_cast<unsigned long long>(g_envFingerprint),
          g_cachePath.c_str());
 }
 
