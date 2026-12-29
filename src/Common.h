@@ -539,4 +539,33 @@ extern volatile LONG64 g_ldCalls;
 extern volatile LONG64 g_ldDeadCulled;
 extern volatile LONG64 g_ldTransitions;
 
+// --- SlowMotionLoadFix LE (SlowMotionLoadFixLE.cpp) ---------------------------------------------------------------
+void InstallSlowMotionLoadFix();
+extern bool g_slowMoLoadFixOn;
+extern bool g_slowMoLoadFixInstalled;
+
+// --- CellOffsetFast LE (CellOffsetFastLE.cpp) ---------------------------------------------------------------------
+void InstallCellOffsetFast();
+extern bool g_cellOffsetFastOn;
+extern bool g_cellOffsetFastInstalled;
+extern int  g_cellOffsetFastSites;
+void RunCellOffsetGenerator();
+extern bool g_cellOffsetGenOn;
+extern int  g_cogEsps;
+extern int  g_cogGenerated;
+extern int  g_cogCells;
+
+// --- SpellHitCrashFix LE (SpellHitCrashFixLE.cpp) -----------------------------------------------------------------
+void InstallSpellHitCrashFix();
+extern bool g_spellHitFixOn;
+extern bool g_spellHitFixInstalled;
+extern volatile LONG64 g_spellHitLockWaits;
+extern volatile LONG   g_spellHitLockGaveUp;
+
+// --- BrokenPathFix LE (BrokenPathFixLE.cpp) -----------------------------------------------------------------------
+void InstallBrokenPathFix();
+extern bool g_brokenPathFixOn;
+extern bool g_brokenPathFixInstalled;
+extern volatile LONG g_brokenPathsAvoided;
+
 }  // namespace ws

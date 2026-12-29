@@ -252,6 +252,7 @@ void __cdecl OnMessage(Message* msg) {
         BootCacheAtDataLoaded();
         StopEsmBgPrefetch();
         DynamicCastCacheAtDataLoaded();
+        RunCellOffsetGenerator();
         EnableParentIndexAtDataLoaded();
         IniSettingGetFastAtDataLoaded();
         RegionListFastAtDataLoaded();
@@ -362,6 +363,10 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     InstallActiveEffectCompareFast();
     InstallHavokSigCache();
     InstallIdleDtorNullFix();
+    InstallSlowMotionLoadFix();
+    InstallCellOffsetFast();
+    InstallSpellHitCrashFix();
+    InstallBrokenPathFix();
     StartEsmBgPrefetch();
     return true;
 }
