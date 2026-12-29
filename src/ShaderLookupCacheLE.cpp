@@ -35,11 +35,17 @@ struct CacheSlot {
     uintptr_t shader;
 };
 
-constexpr size_t kCacheSize = 512;
-constexpr size_t kCacheMask = kCacheSize - 1;
+// 2048 sets x 2 ways = 4096 slots per stage (~96 KB total VS+PS), eliminating
+// direct-mapped conflict thrashing on VS permutations with or without Crius.
+constexpr size_t kCacheSets = 2048;
+constexpr size_t kCacheMask = kCacheSets - 1;
 
-CacheSlot g_vsCache[kCacheSize] = {};
-CacheSlot g_psCache[kCacheSize] = {};
+struct CacheSet {
+    CacheSlot ways[2];
+};
+
+CacheSet g_vsCache[kCacheSets] = {};
+CacheSet g_psCache[kCacheSets] = {};
 volatile DWORD g_renderTid = 0;
 volatile LONG g_clearRequested = 0;
 
@@ -74,9 +80,17 @@ bool __fastcall HookSetShader(uintptr_t self, uintptr_t /*edx*/, uint32_t vsId, 
 
     if (useCache) {
         const size_t vsIdx = HashKey(self, vsId);
-        CacheSlot& vsSlot = g_vsCache[vsIdx];
-        if (vsSlot.self == self && vsSlot.id == vsId && vsSlot.shader != 0) {
-            *curVS = vsSlot.shader;
+        CacheSet& vsSet = g_vsCache[vsIdx];
+        if (vsSet.ways[0].self == self && vsSet.ways[0].id == vsId && vsSet.ways[0].shader != 0) {
+            *curVS = vsSet.ways[0].shader;
+            foundVS = true;
+            ++g_scVsHits;
+        } else if (vsSet.ways[1].self == self && vsSet.ways[1].id == vsId && vsSet.ways[1].shader != 0) {
+            *curVS = vsSet.ways[1].shader;
+            // Promote to MRU way[0]
+            const CacheSlot hit = vsSet.ways[1];
+            vsSet.ways[1] = vsSet.ways[0];
+            vsSet.ways[0] = hit;
             foundVS = true;
             ++g_scVsHits;
         } else {
@@ -84,17 +98,23 @@ bool __fastcall HookSetShader(uintptr_t self, uintptr_t /*edx*/, uint32_t vsId, 
             const uint32_t bucket = Read<uint32_t>(self + 0x30);
             foundVS = ThisCall<bool>(g_fnLookupVS, self + 0x18, bucket, vsId, &keyCopy, curVS);
             if (foundVS && *curVS) {
-                vsSlot.self = self;
-                vsSlot.id = vsId;
-                vsSlot.shader = *curVS;
+                vsSet.ways[1] = vsSet.ways[0];
+                vsSet.ways[0] = { self, vsId, *curVS };
             }
             ++g_scVsMisses;
         }
 
         const size_t psIdx = HashKey(self, psId);
-        CacheSlot& psSlot = g_psCache[psIdx];
-        if (psSlot.self == self && psSlot.id == psId && psSlot.shader != 0) {
-            *curPS = psSlot.shader;
+        CacheSet& psSet = g_psCache[psIdx];
+        if (psSet.ways[0].self == self && psSet.ways[0].id == psId && psSet.ways[0].shader != 0) {
+            *curPS = psSet.ways[0].shader;
+            foundPS = true;
+            ++g_scPsHits;
+        } else if (psSet.ways[1].self == self && psSet.ways[1].id == psId && psSet.ways[1].shader != 0) {
+            *curPS = psSet.ways[1].shader;
+            const CacheSlot hit = psSet.ways[1];
+            psSet.ways[1] = psSet.ways[0];
+            psSet.ways[0] = hit;
             foundPS = true;
             ++g_scPsHits;
         } else {
@@ -102,9 +122,8 @@ bool __fastcall HookSetShader(uintptr_t self, uintptr_t /*edx*/, uint32_t vsId, 
             const uint32_t bucket = Read<uint32_t>(self + 0x50);
             foundPS = ThisCall<bool>(g_fnLookupPS, self + 0x38, bucket, psId, &keyCopy, curPS);
             if (foundPS && *curPS) {
-                psSlot.self = self;
-                psSlot.id = psId;
-                psSlot.shader = *curPS;
+                psSet.ways[1] = psSet.ways[0];
+                psSet.ways[0] = { self, psId, *curPS };
             }
             ++g_scPsMisses;
         }
@@ -160,7 +179,7 @@ void InstallShaderLookupCache() {
     }
 
     g_shaderCacheInstalled = true;
-    Line("[ShaderCache] LIVE at RVA=0x%08X (512-slot VS/PS cache, on=%d)",
+    Line("[ShaderCache] LIVE at RVA=0x%08X (4096-slot 2-way VS/PS cache, on=%d)",
          static_cast<uint32_t>(kRvaSetShader), g_shaderCacheOn ? 1 : 0);
 }
 

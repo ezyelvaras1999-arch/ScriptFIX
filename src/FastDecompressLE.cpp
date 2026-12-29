@@ -185,6 +185,7 @@ void __cdecl OnInflateLtcgHit(uintptr_t argEax, uintptr_t argEbx) {
             const auto* strm = reinterpret_cast<const ZStreamMinimal*>(argEbx);
             if (strm->next_in && strm->avail_in > 0 && strm->avail_in <= 0x04000000u) {
                 PrefetchSource(strm->next_in, strm->avail_in);
+                // Entry-only LTCG hook: tracks compressed input bytes (avail_in); exit timing unavailable here.
                 InterlockedAdd64(&g_fdZlibBytesOut, static_cast<LONG64>(strm->avail_in));
             }
         }
@@ -284,7 +285,7 @@ void InstallFastDecompress() {
     if (inflateRva != 0) {
         if (InstallLtcgInflateHook(g_exe + inflateRva)) {
             g_fdHooksInstalled = true;
-            Line("[FastDecompress] zlib inflate LTCG hooked at RVA=0x%08X (register-safe L1 prefetch + counters active)", inflateRva);
+            Line("[FastDecompress] zlib inflate LTCG hooked at RVA=0x%08X (register-safe L1 prefetch + bytesIn counter active; entry-only)", inflateRva);
         } else {
             uintptr_t orig = 0;
             if (InstallTrampoline5(g_exe + inflateRva, reinterpret_cast<void*>(&HookInflate), g_inflateTrampoline, &orig)) {

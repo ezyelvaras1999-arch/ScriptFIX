@@ -525,4 +525,18 @@ extern volatile LONG64 g_hscHits;
 extern volatile LONG64 g_hscMisses;
 extern volatile LONG64 g_hscChecks;
 
+// --- IdleDtorNullFix LE (IdleDtorNullFixLE.cpp) -------------------------------------------------------------------
+void InstallIdleDtorNullFix();
+extern bool g_idleDtorNullFixOn;
+extern bool g_idleDtorNullFixInstalled;
+extern volatile LONG g_idleDtorNullPrevented;
+
+// --- LightDetail LE (LightDetailLE.cpp) ---------------------------------------------------------------------------
+void InstallLightDetail();
+extern bool g_lightDetailOn;
+extern bool g_lightDetailInstalled;
+extern volatile LONG64 g_ldCalls;
+extern volatile LONG64 g_ldDeadCulled;
+extern volatile LONG64 g_ldTransitions;
+
 }  // namespace ws

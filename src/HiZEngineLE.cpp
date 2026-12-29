@@ -94,7 +94,7 @@ void InstallHiZEngine() {
     const std::array<float, 3> eye = { 0.0f, 0.0f, 0.0f };
     const uint32_t landed = g_pyramid.Build(testGrid, testGrid.worldToClip, dm, eye, 4.0f);
     g_hiZReady = (g_pyramid.Ready() && landed > 0);
-    Line("[HiZ] Pure math core verified (32x32 pyramid ready=%d landed=%u, live angular occlusion active via CrowdEngine)",
+    Line("[HiZ] Pure math core verified (32x32 pyramid ready=%d landed=%u, dry-run angular telemetry only - does not skip D3D9 draws)",
          g_hiZReady ? 1 : 0, landed);
 }
 
@@ -109,7 +109,7 @@ void HiZTestSphereWorld(float px, float py, float pz, float ax, float ay, float 
     const float dist = std::sqrt(dist2);
     const float angular = (dist > 1.0f) ? (radius / dist) : 1.0f;
     InterlockedIncrement64(&g_hiZTestedCount);
-    // Objects beyond 3500u whose projected angular radius is sub-pixel (<0.022 rad) are occlusion candidates
+    // Dry-run telemetry only: counts far-field sub-pixel candidates without skipping D3D9 draw calls
     if (dist > 3500.0f && angular < 0.022f) {
         InterlockedIncrement64(&g_hiZCulledCount);
     }
