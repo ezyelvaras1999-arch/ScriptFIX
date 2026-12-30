@@ -59,7 +59,7 @@ bool HiZIsSphereOccluded(const float center[3], float radius) {
 }
 
 void InstallHiZEngine() {
-    g_hiZOn = Ini("HiZCulling", 1) != 0;
+    g_hiZOn = Ini("HiZCulling", 0) != 0;
     if (!g_hiZOn) {
         Line("[HiZ] disabled in INI");
         return;

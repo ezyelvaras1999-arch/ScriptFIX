@@ -241,10 +241,13 @@ struct PostCombatTrack {
     DWORD exitCombatMs;
     DWORD lastSeenMs;
     DWORD lastMoveMs;
+    DWORD lastResetMs;
     float x, y, z;
 };
 static PostCombatTrack g_pcTrack[kMaxTrackedPostCombat] = {};
-static uintptr_t g_evalPkgRva = 0;  // Optional verified TESV.exe RVA from INI (EvaluatePackageRVA)
+// Verified directly in TESV.exe 1.9.32.0 via Papyrus native Actor::EvaluatePackage (0x004DA690 -> call 0x002BE790)
+static constexpr uintptr_t kDefaultEvalPkgRva = 0x002BE790;
+static uintptr_t g_evalPkgRva = kDefaultEvalPkgRva;
 
 static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat, float ax, float ay, float az, DWORD nowMs) {
     if (!g_autoUnfreezeNpc || handle == 0 || !refr) return;
@@ -273,6 +276,7 @@ static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat,
         t.exitCombatMs = 0;
         t.lastSeenMs = nowMs;
         t.lastMoveMs = nowMs;
+        t.lastResetMs = 0;
         t.x = ax; t.y = ay; t.z = az;
         return;
     }
@@ -295,7 +299,28 @@ static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat,
     if (inCombat) {
         t.wasInCombat = true;
         t.exitCombatMs = 0;
-        t.flagged = false;
+        // Detect NPCs frozen mid-combat (stationary > 4.5s, 12s per-actor cooldown so ranged/blocking NPCs aren't spammed)
+        const DWORD stuckMs = nowMs - t.lastMoveMs;
+        if (stuckMs >= 4500u && (t.lastResetMs == 0 || (nowMs - t.lastResetMs) >= 12000u)) {
+            const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
+            const uint16_t procOff = g_off.process ? g_off.process : 0x88;
+            const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+            const uintptr_t proc = *reinterpret_cast<const uintptr_t*>(refr + procOff);
+            const uint32_t formId = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
+            const uint32_t actorState = *reinterpret_cast<const uint32_t*>(refr + 0x68);
+            if (proc != 0 && cc != 0 && g_evalPkgRva != 0) {
+                t.lastResetMs = nowMs;
+                const LONG64 cnt = InterlockedIncrement64(&g_unfrozenNpcCount);
+                __try {
+                    using EvalPkgFn = void(__thiscall*)(void*, bool, bool);
+                    auto evalFn = reinterpret_cast<EvalPkgFn>(g_exe + g_evalPkgRva);
+                    evalFn(reinterpret_cast<void*>(refr), false, false);
+                } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                Line("[AutoUnfreeze] Dispatched EvaluatePackage to IN-COMBAT stuck NPC form=%08X h=%08X cc=%08X state=%08X stuckMs=%lu (total=%lld)",
+                     formId, handle, static_cast<uint32_t>(cc), actorState,
+                     static_cast<unsigned long>(stuckMs), cnt);
+            }
+        }
         return;
     }
 
@@ -709,7 +734,7 @@ void InstallCrowdEngine() {
             const unsigned long rva = strtoul(rvaBuf, &end, 16);
             if (end != rvaBuf && rva > 0x1000 && rva < (g_imageEnd - g_exe)) {
                 g_evalPkgRva = static_cast<uintptr_t>(rva);
-                Line("[AutoUnfreeze] Optional EvaluatePackageRVA=0x%08lX loaded", rva);
+                Line("[AutoUnfreeze] INI override EvaluatePackageRVA=0x%08lX loaded", rva);
             }
         }
     }

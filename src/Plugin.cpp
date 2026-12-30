@@ -116,6 +116,12 @@ void SaveIniSettings() {
     WritePrivateProfileStringA("Xarxes", "HudAlwaysVisible", g_hudAlwaysVisible ? "1" : "0", ini);
     WritePrivateProfileStringA("Xarxes", "HudCompact", g_hudCompact ? "1" : "0", ini);
     WritePrivateProfileStringA("Xarxes", "AutoUnfreezeNPC", g_autoUnfreezeNpc ? "1" : "0", ini);
+    if (g_lightDetailInstalled)
+        WritePrivateProfileStringA("Xarxes", "LightDetailDeadLights", g_lightDetailOn ? "1" : "0", ini);
+    if (g_animEventGuardInstalled)
+        WritePrivateProfileStringA("Xarxes", "AnimEventGuard", g_animEventGuardOn ? "1" : "0", ini);
+    if (g_torchLightNullFixInstalled)
+        WritePrivateProfileStringA("Xarxes", "TorchLightNullFix", g_torchLightNullFixOn ? "1" : "0", ini);
     snprintf(buf, sizeof buf, "%d", static_cast<int>(g_language));
     WritePrivateProfileStringA("Xarxes", "Language", buf, ini);
 
@@ -175,12 +181,12 @@ DWORD WINAPI CountsLoop(void*) {
                  g_crowdPacedFrames, g_crowdScriptGuardHits, g_longStringsFixed);
         }
         if (g_fastTexturesOn || g_fastDecompressOn || g_hiZOn) {
-            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (in=%.1fMB) hiz=%d(dry=%lld/%lld) fl=%d (hits=%lld miss=%lld reb=%lld inv=%lld) shd=%d (tier=%ld dist=%.0f blur=%d grass=%d) nw=%d(%u) ld=%d(%u) sl=%d sc=%d(vs=%lld/%lld ps=%lld/%lld) idleFix=%ld",
+            Line("perf tex=%lld (1k=%lld 2k=%lld estVRAM=%.1fMB saved=%.1fMB skip=%lld) zlib=%lld (in=%.1fMB) hiz=%d(dry=%lld/%lld) fl=%d (hits=%lld miss=%lld reb=%lld inv=%lld) shd=%d (tier=%ld dist=%.0f blur=%d grass=%d) nw=%d(%u) ld=%d(%u) sl=%d sc=%d(vs=%lld/%lld ps=%lld/%lld) idleFix=%ld torchFix=%ld",
                  g_ftTexCreated, g_ftTexLarge1k, g_ftTexLarge2k,
                  static_cast<double>(g_ftEstVramBytes) / (1024.0 * 1024.0), static_cast<double>(g_ftSavedVramBytes) / (1024.0 * 1024.0), g_ftSkippedMips,
                  g_fdZlibCalls, static_cast<double>(g_fdZlibBytesOut) / (1024.0 * 1024.0),
                  g_hiZReady ? 1 : 0, g_hiZCulledCount, g_hiZTestedCount,
-                 g_flCacheReady ? 1 : 0, g_flCacheHits, g_flCacheMisses, g_flCacheRebuilds, g_flCacheInvalidations, g_fastShadowsOn ? 1 : 0, static_cast<long>(g_fsTier), g_fsCurDist, g_fsCurBlur, g_fsCurGrass, g_noWaitOn ? 1 : 0, g_noWaitPromoted, g_fastLoadOn ? 1 : 0, g_fastLoadApplied, g_spinLockFastInstalled ? 1 : 0, g_shaderCacheOn ? 1 : 0, g_scVsHits, g_scVsMisses, g_scPsHits, g_scPsMisses, g_idleDtorNullPrevented);
+                 g_flCacheReady ? 1 : 0, g_flCacheHits, g_flCacheMisses, g_flCacheRebuilds, g_flCacheInvalidations, g_fastShadowsOn ? 1 : 0, static_cast<long>(g_fsTier), g_fsCurDist, g_fsCurBlur, g_fsCurGrass, g_noWaitOn ? 1 : 0, g_noWaitPromoted, g_fastLoadOn ? 1 : 0, g_fastLoadApplied, g_spinLockFastInstalled ? 1 : 0, g_shaderCacheOn ? 1 : 0, g_scVsHits, g_scVsMisses, g_scPsHits, g_scPsMisses, g_idleDtorNullPrevented, g_torchLightNullPrevented);
         }
         if (g_overlayHelperOn) {
             Line("overlay hidden=%ld actors=%ld shapes=%ld culledTotal=%lld shownTotal=%lld",
@@ -370,6 +376,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     InstallActiveEffectCompareFast();
     InstallHavokSigCache();
     InstallIdleDtorNullFix();
+    InstallTorchLightNullFix();
     InstallSlowMotionLoadFix();
     InstallCellOffsetFast();
     InstallSpellHitCrashFix();

@@ -531,6 +531,12 @@ extern bool g_idleDtorNullFixOn;
 extern bool g_idleDtorNullFixInstalled;
 extern volatile LONG g_idleDtorNullPrevented;
 
+// --- TorchLightNullFix LE (TorchLightNullFixLE.cpp) ---------------------------------------------------------------
+void InstallTorchLightNullFix();
+extern bool g_torchLightNullFixOn;
+extern bool g_torchLightNullFixInstalled;
+extern volatile LONG g_torchLightNullPrevented;
+
 // --- LightDetail LE (LightDetailLE.cpp) ---------------------------------------------------------------------------
 void InstallLightDetail();
 extern bool g_lightDetailOn;

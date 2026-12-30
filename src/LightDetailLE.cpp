@@ -16,7 +16,7 @@
 //   NiGeometry::shaderProp               +0xAC
 //   BSShaderProperty::lightData          +0x38
 //   BSShaderPropertyLightData::dirty     +0x14 (uint8_t, set to 1)
-//   NiLight::fade                        +0xA8 (float, verified at 0x00CCCCF2)
+//   NiLight::fade                        +0xCC (float, verified at 0x00CCCCE2; 0xA8 was on global edx=[0x01BA8280]!)
 //   NiLight::diffuse (r,g,b)             +0xB4, +0xB8, +0xBC (verified at 0x00CCCD08..0x00CCCD2E)
 //   NiLight::radius.x                    +0xC0 (float, verified at 0x00CC65B5 & 0x00CC68C6)
 #include "Common.h"
@@ -46,7 +46,7 @@ constexpr size_t kOffGeomShaderProp = 0xAC;
 constexpr size_t kOffPropLightData  = 0x38;
 constexpr size_t kOffLdChanged      = 0x14;
 
-constexpr size_t kOffNiFade         = 0xA8;
+constexpr size_t kOffNiFade         = 0xCC;
 constexpr size_t kOffNiDiffuse      = 0xB4;  // r, g, b
 constexpr size_t kOffNiRadius       = 0xC0;
 
