@@ -42,6 +42,7 @@ constexpr uintptr_t kRvaLookupREFRByHandle  = 0x000A9180;  // VA 0x004A9180
 constexpr uint32_t  kMaxActorsPerScan       = 256;
 constexpr uint32_t  kMaxSceneDepth          = 24;
 constexpr uint32_t  kMaxChildrenPerNode     = 512;
+constexpr size_t    kMaxShapesPerActor      = 128;
 constexpr DWORD     kDefaultIntervalMs      = 100;
 constexpr DWORD     kDefaultRescanMs        = 1000;
 
@@ -71,7 +72,11 @@ using LookupREFRByHandleFn = bool(__cdecl*)(uint32_t* refHandle, uintptr_t* refr
 using AsCastFn = uintptr_t(__fastcall*)(uintptr_t obj, uintptr_t edx);
 using GetTexPathFn = const char*(__fastcall*)(uintptr_t texSet, uintptr_t edx, uint32_t idx);
 
-std::unordered_map<uint32_t, ActorCache> g_cache;  // main thread only
+CRITICAL_SECTION g_cacheCs;
+bool g_cacheCsInit = false;
+volatile LONG g_tickBusy = 0;
+
+std::unordered_map<uint32_t, ActorCache> g_cache;  // guarded by g_cacheCs
 uint64_t g_tick = 0;
 DWORD g_lastScanMs = 0;
 bool g_initialized = false;
@@ -139,7 +144,7 @@ inline uintptr_t GetRefrNode(uintptr_t refr) {
 }
 
 void WalkSceneGraph(uintptr_t obj, uint32_t depth, std::vector<uintptr_t>& outShapes) {
-    if (!IsValidPtr(obj) || depth > kMaxSceneDepth) return;
+    if (!IsValidPtr(obj) || depth > kMaxSceneDepth || outShapes.size() >= kMaxShapesPerActor) return;
 
     __try {
         const uintptr_t vtbl = *reinterpret_cast<const uintptr_t*>(obj);
@@ -149,7 +154,7 @@ void WalkSceneGraph(uintptr_t obj, uint32_t depth, std::vector<uintptr_t>& outSh
         const uintptr_t asGeomFn = *reinterpret_cast<const uintptr_t*>(vtbl + kVtblAsNiGeom);
         if (asGeomFn && reinterpret_cast<AsCastFn>(asGeomFn)(obj, 0) != 0) {
             const char* name = *reinterpret_cast<const char* const*>(obj + kOffNiName);
-            if (name && IsOverlayName(name)) {
+            if (name && IsOverlayName(name) && outShapes.size() < kMaxShapesPerActor) {
                 outShapes.push_back(obj);
             }
             return;
@@ -166,7 +171,7 @@ void WalkSceneGraph(uintptr_t obj, uint32_t depth, std::vector<uintptr_t>& outSh
         if (!data || !IsValidPtr(reinterpret_cast<uintptr_t>(data))) return;
 
         const uint32_t limit = (count < kMaxChildrenPerNode) ? count : kMaxChildrenPerNode;
-        for (uint32_t i = 0; i < limit; ++i) {
+        for (uint32_t i = 0; i < limit && outShapes.size() < kMaxShapesPerActor; ++i) {
             const uintptr_t child = data[i];
             if (IsValidPtr(child)) {
                 WalkSceneGraph(child, depth + 1, outShapes);
@@ -218,17 +223,40 @@ void UpdateShape(uintptr_t geom, int& hidden, int& shapes) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+void UpdateShapesSafe(const uintptr_t* shapes, size_t count, int& hidden, int& shapesOut) {
+    if (!shapes || count == 0 || count > kMaxShapesPerActor) return;
+    __try {
+        for (size_t i = 0; i < count; ++i) {
+            const uintptr_t g = shapes[i];
+            if (IsValidPtr(g)) {
+                UpdateShape(g, hidden, shapesOut);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+bool ReadFormIdSafe(uintptr_t actor, uint32_t& outFormId) {
+    if (!IsValidPtr(actor)) return false;
+    __try {
+        outFormId = *reinterpret_cast<const uint32_t*>(actor + kOffRefrFormId);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void ScanActor(uintptr_t actor, DWORD nowMs, int& hidden, int& shapes) {
     const uintptr_t root = GetRefrNode(actor);
     if (!root) return;
 
     uint32_t formId = 0;
-    __try {
-        formId = *reinterpret_cast<const uint32_t*>(actor + kOffRefrFormId);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return;
-    }
+    if (!ReadFormIdSafe(actor, formId)) return;
 
+    uintptr_t localShapes[kMaxShapesPerActor];
+    size_t localCount = 0;
+
+    if (!g_cacheCsInit) return;
+    EnterCriticalSection(&g_cacheCs);
     auto& c = g_cache[formId];
     if (c.root != root || static_cast<int32_t>(nowMs - c.nextRescanMs) >= 0) {
         c.shapes.clear();
@@ -239,14 +267,56 @@ void ScanActor(uintptr_t actor, DWORD nowMs, int& hidden, int& shapes) {
     }
     c.seenTick = g_tick;
 
-    for (uintptr_t g : c.shapes) {
-        UpdateShape(g, hidden, shapes);
+    const size_t n = c.shapes.size();
+    const size_t copyCount = (n <= kMaxShapesPerActor) ? n : kMaxShapesPerActor;
+    for (size_t i = 0; i < copyCount; ++i) {
+        localShapes[i] = c.shapes[i];
+    }
+    localCount = copyCount;
+    LeaveCriticalSection(&g_cacheCs);
+
+    UpdateShapesSafe(localShapes, localCount, hidden, shapes);
+}
+
+bool ReadActorHandlesSafe(uintptr_t pl, uint32_t* outHandles, uint32_t& outCount) {
+    outCount = 0;
+    __try {
+        // ProcessLists::highActorHandles at +0x28: { data+0, cap+4, count+8 }
+        const uint32_t* handles = *reinterpret_cast<const uint32_t* const*>(pl + 0x28);
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(pl + 0x30);
+        if (!handles || !IsValidPtr(reinterpret_cast<uintptr_t>(handles)) || count == 0) {
+            return false;
+        }
+        const uint32_t limit = (count < kMaxActorsPerScan) ? count : kMaxActorsPerScan;
+        for (uint32_t i = 0; i < limit; ++i) {
+            outHandles[i] = handles[i];
+        }
+        outCount = limit;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outCount = 0;
+        return false;
+    }
+}
+
+bool LookupActorSafe(LookupREFRByHandleFn lookupFn, uint32_t h, uintptr_t& outRefr) {
+    outRefr = 0;
+    __try {
+        return lookupFn(&h, &outRefr) && outRefr != 0 && IsValidPtr(outRefr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outRefr = 0;
+        return false;
     }
 }
 
 }  // namespace
 
 void InitOverlayFpsHelper() {
+    if (!g_cacheCsInit) {
+        InitializeCriticalSection(&g_cacheCs);
+        g_cacheCsInit = true;
+    }
+
     g_overlayHelperOn = Ini("OverlayFpsHelper", 1) != 0;
     const int interval = static_cast<int>(Ini("OverlayScanIntervalMs", static_cast<int>(kDefaultIntervalMs)));
     const int rescan   = static_cast<int>(Ini("OverlayRescanMs", static_cast<int>(kDefaultRescanMs)));
@@ -270,23 +340,41 @@ void InitOverlayFpsHelper() {
 }
 
 void ResetOverlayFpsHelper() {
-    g_cache.clear();
+    if (g_cacheCsInit) {
+        EnterCriticalSection(&g_cacheCs);
+        g_cache.clear();
+        LeaveCriticalSection(&g_cacheCs);
+    } else {
+        g_cache.clear();
+    }
     g_ovlHidden = 0;
     g_ovlActors = 0;
     g_ovlShapes = 0;
 }
 
 void OverlayFpsHelperTick(DWORD nowMs) {
-    if (!g_initialized || !g_overlayHelperOn || !g_nioverridePresent) return;
+    if (!g_initialized || !g_overlayHelperOn || !g_nioverridePresent || !g_cacheCsInit) return;
     if ((nowMs - g_lastScanMs) < g_intervalMs) return;
+
+    // Non-blocking re-entrancy guard: HookProcessListsUpdate can run on AILinearTaskThread.
+    if (InterlockedCompareExchange(&g_tickBusy, 1, 0) != 0) return;
     g_lastScanMs = nowMs;
 
     const uintptr_t player = g_player;
-    if (!IsValidPtr(player) || !GetRefrNode(player)) return;
+    if (!IsValidPtr(player) || !GetRefrNode(player)) {
+        InterlockedExchange(&g_tickBusy, 0);
+        return;
+    }
 
+    uintptr_t pl = 0;
     const uintptr_t plPtrAddr = g_exe + kRvaProcessListsPtr;
-    const uintptr_t pl = *reinterpret_cast<const uintptr_t*>(plPtrAddr);
-    if (!IsValidPtr(pl)) return;
+    if (IsValidPtr(plPtrAddr)) {
+        pl = *reinterpret_cast<const uintptr_t*>(plPtrAddr);
+    }
+    if (!IsValidPtr(pl)) {
+        InterlockedExchange(&g_tickBusy, 0);
+        return;
+    }
 
     const auto lookupFn = reinterpret_cast<LookupREFRByHandleFn>(g_exe + kRvaLookupREFRByHandle);
 
@@ -294,45 +382,44 @@ void OverlayFpsHelperTick(DWORD nowMs) {
     int hidden = 0, actors = 0, shapes = 0;
     bool sawPlayer = false;
 
-    __try {
-        // ProcessLists::highActorHandles at +0x28: { data+0, cap+4, count+8 }
-        const uint32_t* handles = *reinterpret_cast<const uint32_t* const*>(pl + 0x28);
-        const uint32_t count = *reinterpret_cast<const uint32_t*>(pl + 0x30);
-        if (handles && IsValidPtr(reinterpret_cast<uintptr_t>(handles)) && count > 0) {
-            const uint32_t limit = (count < kMaxActorsPerScan) ? count : kMaxActorsPerScan;
-            for (uint32_t i = 0; i < limit; ++i) {
-                uint32_t h = handles[i];
-                if (!h) continue;
-                uintptr_t refr = 0;
-                if (lookupFn(&h, &refr) && refr) {
-                    if (refr == player) {
-                        sawPlayer = true;
-                        if (g_includePlayer) {
-                            ScanActor(player, nowMs, hidden, shapes);
-                            ++actors;
-                        }
-                    } else {
-                        ScanActor(refr, nowMs, hidden, shapes);
+    uint32_t handlesBuf[kMaxActorsPerScan];
+    uint32_t limit = 0;
+    if (ReadActorHandlesSafe(pl, handlesBuf, limit)) {
+        for (uint32_t i = 0; i < limit; ++i) {
+            const uint32_t h = handlesBuf[i];
+            if (!h) continue;
+            uintptr_t refr = 0;
+            if (LookupActorSafe(lookupFn, h, refr)) {
+                if (refr == player) {
+                    sawPlayer = true;
+                    if (g_includePlayer) {
+                        ScanActor(player, nowMs, hidden, shapes);
                         ++actors;
                     }
-                    DecRefHandleSafe(refr);
+                } else {
+                    ScanActor(refr, nowMs, hidden, shapes);
+                    ++actors;
                 }
+                DecRefHandleSafe(refr);
             }
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
 
     if (!sawPlayer && g_includePlayer) {
         ScanActor(player, nowMs, hidden, shapes);
         ++actors;
     }
 
+    EnterCriticalSection(&g_cacheCs);
     for (auto it = g_cache.begin(); it != g_cache.end(); ) {
         it = (it->second.seenTick != g_tick) ? g_cache.erase(it) : std::next(it);
     }
+    LeaveCriticalSection(&g_cacheCs);
 
     g_ovlHidden = hidden;
     g_ovlActors = actors;
     g_ovlShapes = shapes;
+    InterlockedExchange(&g_tickBusy, 0);
 }
 
 }  // namespace ws
