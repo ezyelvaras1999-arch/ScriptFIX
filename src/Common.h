@@ -337,6 +337,8 @@ extern volatile LONG g_crowdActors;        // nearby actors within CrowdRadius
 extern volatile LONG g_crowdCombatActors;  // nearby actors in combat within CrowdRadius
 extern volatile LONG g_crowdTotalLoaded;   // raw loaded ProcessLists actor count
 extern volatile LONG g_crowdMassMode;
+extern volatile float g_crowdPlayerSpeed;    // smoothed player speed (units/sec)
+extern volatile LONG g_crowdBehindActors;    // nearby actors behind player facing
 extern volatile LONG g_crowdFaceCurrent;
 extern volatile LONG g_crowdFarPhysActive;
 extern volatile LONG64 g_crowdPacedFrames;

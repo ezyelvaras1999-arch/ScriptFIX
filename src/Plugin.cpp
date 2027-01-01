@@ -127,6 +127,7 @@ void SaveIniSettings() {
 
     WritePrivateProfileStringA("Xarxes", "NoWaitPromotion", g_noWaitOn ? "1" : "0", ini);
     WritePrivateProfileStringA("Xarxes", "FastShadows", g_fastShadowsOn ? "1" : "0", ini);
+    WritePrivateProfileStringA("Xarxes", "SGSR", g_sgsrOn ? "1" : "0", ini);
     WritePrivateProfileStringA("Xarxes", "FastLoad", g_fastLoadOn ? "1" : "0", ini);
     WritePrivateProfileStringA("Xarxes", "SpinLockFast", g_spinLockFastOn ? "1" : "0", ini);
     WritePrivateProfileStringA("Xarxes", "ShaderLookupCache", g_shaderCacheOn ? "1" : "0", ini);

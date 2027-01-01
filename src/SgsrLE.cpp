@@ -42,6 +42,10 @@ static const char kSgsrPsSource[] =
     "    float3 cr = tex2D(s0, uv + du).rgb;\n"
     "    float3 ct = tex2D(s0, uv - dv).rgb;\n"
     "    float3 cb = tex2D(s0, uv + dv).rgb;\n"
+    "    float3 avgC = 0.25 * (cl + cr + ct + cb);\n"
+    "    float2 dCenter = uv - float2(0.5, 0.5);\n"
+    "    float edgeMask = saturate((length(dCenter) - 0.32) * 2.5);\n"
+    "    float blurAmt = edgeMask * edgeMask * c1.z;\n"
     "    float lc = Luma(cc);\n"
     "    float ll = Luma(cl);\n"
     "    float lr = Luma(cr);\n"
@@ -50,15 +54,17 @@ static const char kSgsrPsSource[] =
     "    float minL = min(lc, min(min(ll, lr), min(lt, lb)));\n"
     "    float maxL = max(lc, max(max(ll, lr), max(lt, lb)));\n"
     "    float contrast = maxL - minL;\n"
-    "    if (contrast < c0.w) return float4(cc, 1.0);\n"
-    "    float avgL = 0.25 * (ll + lr + lt + lb);\n"
-    "    float edge = abs(lc - avgL) / (contrast + 1e-4);\n"
-    "    float weight = saturate(edge) * c0.z;\n"
-    "    float3 lap = cc - 0.25 * (cl + cr + ct + cb);\n"
-    "    float3 outC = cc + lap * weight;\n"
-    "    float3 minC = min(cc, min(min(cl, cr), min(ct, cb)));\n"
-    "    float3 maxC = max(cc, max(max(cl, cr), max(ct, cb)));\n"
-    "    return float4(clamp(outC, minC, maxC), 1.0);\n"
+    "    float3 sharpC = cc;\n"
+    "    if (contrast >= c0.w) {\n"
+    "        float avgL = 0.25 * (ll + lr + lt + lb);\n"
+    "        float edge = abs(lc - avgL) / (contrast + 1e-4);\n"
+    "        float weight = saturate(edge) * c0.z * (1.0 - edgeMask * c1.z);\n"
+    "        float3 lap = cc - avgC;\n"
+    "        float3 minC = min(cc, min(min(cl, cr), min(ct, cb)));\n"
+    "        float3 maxC = max(cc, max(max(cl, cr), max(ct, cb)));\n"
+    "        sharpC = clamp(cc + lap * weight, minC, maxC);\n"
+    "    }\n"
+    "    return float4(lerp(sharpC, avgC, blurAmt), 1.0);\n"
     "}\n";
 
 struct SgsrVertex {
@@ -254,10 +260,22 @@ void ApplySgsrPass(void* devicePtr) {
             d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
             d->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
 
+            // Zero-cost speed-reactive radial edge soften (reuses existing 4-tap neighborhood, smooth recovery when stopped).
+            static float s_speedBlur = 0.0f;
+            const float spd = g_crowdPlayerSpeed;
+            float targetBlur = 0.0f;
+            if (spd > 340.0f) {
+                targetBlur = (spd - 340.0f) / 220.0f;
+                if (targetBlur > 1.0f) targetBlur = 1.0f;
+            }
+            const float rate = (targetBlur > s_speedBlur) ? 0.12f : 0.04f;  // engage quickly, recover gently
+            s_speedBlur += (targetBlur - s_speedBlur) * rate;
+            if (s_speedBlur < 0.005f) s_speedBlur = 0.0f;
+
             const float invW = 1.0f / static_cast<float>(desc.Width);
             const float invH = 1.0f / static_cast<float>(desc.Height);
             const float c0[4] = {invW, invH, g_sharpness, g_edgeThreshold};
-            const float c1[4] = {0.5f * invW, 0.5f * invH, 0.0f, 0.0f};
+            const float c1[4] = {0.5f * invW, 0.5f * invH, s_speedBlur, 0.0f};
             d->SetPixelShaderConstantF(0, c0, 1);
             d->SetPixelShaderConstantF(1, c1, 1);
 

@@ -42,7 +42,7 @@ LoadTweak g_tweaks[] = {
     {0x00E43250, "fNormalDoorFadeSecs:General",                                  true,  0.15f,   0,  nullptr, 0, 0, false}, // default 0.40
     {0x00E43244, "fNormalDoorFadeWait:General",                                  true,  0.00f,   0,  nullptr, 0, 0, false}, // default 0.01
     {0x00EC8068, "iPostProcessMillisecondsLoadingQueuedPriority:BackgroundLoad", false, 0.00f,  50,  nullptr, 0, 0, false}, // default 20
-    {0x00EC805C, "iPostProcessMilliseconds:BackgroundLoad",                      false, 0.00f,  10,  nullptr, 0, 0, false}, // default 5
+    {0x00EC805C, "iPostProcessMilliseconds:BackgroundLoad",                      false, 0.00f,   3,  nullptr, 0, 0, false}, // default 5; lowered to 3ms to smooth open-world cell transitions
     {0x00EB96E0, "fPostLoadUpdateTimeMS:Papyrus",                                true,  500.0f,  0,  nullptr, 0, 0, false}, // default 2000.0
 };
 

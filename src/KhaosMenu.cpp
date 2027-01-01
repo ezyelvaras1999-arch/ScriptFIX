@@ -703,6 +703,7 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
+        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr);
 
         for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
             const ws::TopScriptInfo& ts = g_fpScripts[scr + r];
@@ -810,6 +811,7 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
+        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr);
 
         if (count == 0 && g_fpDllModsOnly) {
             AddText(cx + 12.0f, listY + 12.0f, cw - 24.0f, g_colMuted,
@@ -874,6 +876,7 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
+        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr);
 
         if (count == 0) {
             AddText(cx + 8.0f, listY + 6.0f, cw - 16.0f, g_colMuted, "Sem eventos registados ainda (hitches, picos de script, fila alta).", 13.0f);
@@ -1501,6 +1504,20 @@ void StepIniEntry(IniEntry& e, int dir) {
     }
 }
 
+void DrawScrollbar(float x, float y, float h, int count, int maxRows, int scrollPos) {
+    if (count <= maxRows || maxRows <= 0 || h <= 16.0f) return;
+    const float trackW = 6.0f;
+    AddRect(x, y, trackW, h, 0x80202630);
+    const float visRatio = static_cast<float>(maxRows) / static_cast<float>(count);
+    float thumbH = h * visRatio;
+    if (thumbH < 20.0f) thumbH = 20.0f;
+    if (thumbH > h) thumbH = h;
+    const int maxScr = count - maxRows;
+    const float frac = maxScr > 0 ? (static_cast<float>(scrollPos) / static_cast<float>(maxScr)) : 0.0f;
+    const float thumbY = y + (h - thumbH) * frac;
+    AddRect(x, thumbY, trackW, thumbH, g_colAccent);
+}
+
 void RenderIniModal(int screenW, int screenH) {
     int fx, fy, fw, fh;
     GetFullRect(screenW, screenH, fx, fy, fw, fh);
@@ -1534,6 +1551,7 @@ void RenderIniModal(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (g_iniScroll > maxScr) g_iniScroll = maxScr;
         if (g_iniScroll < 0) g_iniScroll = 0;
+        DrawScrollbar(mx + mw - 12.0f, listY, maxRows * rowH, count, maxRows, g_iniScroll);
 
         for (int r = 0; r < maxRows && (g_iniScroll + r) < count; ++r) {
             const IniEntry& e = g_iniEntries[g_iniScroll + r];
@@ -1774,16 +1792,12 @@ extern "C" __declspec(dllexport) void KHAOS_RenderFrame(void*, void* device, int
         DrawHalfToggle(0, y + 502, Tr("Top Scripts", "Top Scripts", "Top Scripts"), ws::g_hudShowTopScripts);
         DrawHalfToggle(1, y + 502, Tr("Top Mods (DLL)", "Top Mods (DLL)", "Top Mods (DLL)"), ws::g_hudShowTopDlls);
 
-        char npcBuf[96];
+        char npcBuf[64];
         _snprintf_s(npcBuf, sizeof npcBuf, _TRUNCATE,
-                    Tr("Auto-Unfreeze NPCs (post-combat): %lld", "Auto-Destravar NPCs (pos-combate): %lld", "Auto-Desbloquear NPCs (pos-combate): %lld"),
+                    Tr("Auto-Unfreeze: %lld", "Auto-Destravar: %lld", "Auto-Desbloq: %lld"),
                     ws::g_unfrozenNpcCount);
-        AddRect(static_cast<float>(x + 18), static_cast<float>(y + 534), static_cast<float>(pw - 36), 28.0f, g_colHeader);
-        AddText(static_cast<float>(x + 28), static_cast<float>(y + 539), static_cast<float>(pw - 134), g_colText, npcBuf, 15.0f);
-        AddRect(static_cast<float>(x + pw - 96), static_cast<float>(y + 537), 68.0f, 22.0f,
-                ws::g_autoUnfreezeNpc ? g_colSwitchOn : g_colSwitchOff);
-        AddText(static_cast<float>(x + pw - 96 + (ws::g_autoUnfreezeNpc ? 22.0f : 18.0f)), static_cast<float>(y + 539),
-                52.0f, 0xFFFFFFFF, ws::g_autoUnfreezeNpc ? "ON" : "OFF", 15.0f);
+        DrawHalfToggle(0, y + 534, npcBuf, ws::g_autoUnfreezeNpc);
+        DrawHalfToggle(1, y + 534, Tr("SGSR (Sharpen)", "SGSR (Nitidez)", "SGSR (Nitidez)"), ws::g_sgsrOn);
 
         // Corner presets
         AddText(static_cast<float>(x + 24), static_cast<float>(y + 574), 80.0f, g_colText,
@@ -2145,7 +2159,8 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
             return true;
         }
         if (my >= y + 534 && my <= y + 562) {
-            ws::g_autoUnfreezeNpc = !ws::g_autoUnfreezeNpc;
+            if (!rightCol) ws::g_autoUnfreezeNpc = !ws::g_autoUnfreezeNpc;
+            else ws::g_sgsrOn = !ws::g_sgsrOn;
             return true;
         }
     }

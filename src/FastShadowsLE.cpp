@@ -36,6 +36,8 @@ constexpr uintptr_t kRvaSunUpdateTime    = 0x00ED071C;  // fSunShadowUpdateTime:
 // Verified directly in TESV.exe 1.9.32.0 (vtbl=0x0107AD08):
 constexpr uintptr_t kRvaLodObjects       = 0x00E3E51C;  // fLODFadeOutMultObjects:LOD
 constexpr uintptr_t kRvaLodItems         = 0x00E3E510;  // fLODFadeOutMultItems:LOD
+constexpr uintptr_t kRvaLodActors        = 0x00E3E504;  // fLODFadeOutMultActors:LOD
+constexpr uintptr_t kRvaGrassFade        = 0x00E403C4;  // fGrassStartFadeDistance:Grass
 
 TesvSetting* g_sDist = nullptr;
 TesvSetting* g_sIntDist = nullptr;
@@ -44,6 +46,8 @@ TesvSetting* g_sGrass = nullptr;
 TesvSetting* g_sSunUpd = nullptr;
 TesvSetting* g_sLodObj = nullptr;
 TesvSetting* g_sLodItem = nullptr;
+TesvSetting* g_sLodAct = nullptr;
+TesvSetting* g_sGrassFade = nullptr;
 
 bool g_capturedBaseline = false;
 float g_baseDist = 2500.0f;
@@ -53,6 +57,8 @@ uint8_t g_baseGrass = 1;
 float g_baseSunUpd = 1.0f;
 float g_baseLodObj = 5.0f;
 float g_baseLodItem = 3.0f;
+float g_baseLodAct = 6.0f;
+float g_baseGrassFade = 0.0f;
 
 bool g_ownDist = true;
 bool g_ownIntDist = true;
@@ -61,6 +67,8 @@ bool g_ownGrass = true;
 bool g_ownSunUpd = true;
 bool g_ownLodObj = true;
 bool g_ownLodItem = true;
+bool g_ownLodAct = true;
+bool g_ownGrassFade = true;
 float g_lastDist = 0.0f;
 float g_lastIntDist = 0.0f;
 int32_t g_lastBlur = 0;
@@ -68,6 +76,8 @@ uint8_t g_lastGrass = 1;
 float g_lastSunUpd = 1.0f;
 float g_lastLodObj = 5.0f;
 float g_lastLodItem = 3.0f;
+float g_lastLodAct = 6.0f;
+float g_lastGrassFade = 0.0f;
 
 int g_appliedTier = -1;
 int g_pendingTier = 0;
@@ -106,6 +116,10 @@ void CaptureBaselineIfReady() {
             g_baseLodObj = g_sLodObj->data.f;
         if (g_sLodItem && std::isfinite(g_sLodItem->data.f) && g_sLodItem->data.f >= 1.0f && g_sLodItem->data.f <= 50.0f)
             g_baseLodItem = g_sLodItem->data.f;
+        if (g_sLodAct && std::isfinite(g_sLodAct->data.f) && g_sLodAct->data.f >= 1.0f && g_sLodAct->data.f <= 50.0f)
+            g_baseLodAct = g_sLodAct->data.f;
+        if (g_sGrassFade && std::isfinite(g_sGrassFade->data.f) && g_sGrassFade->data.f >= 0.0f && g_sGrassFade->data.f <= 32768.0f)
+            g_baseGrassFade = g_sGrassFade->data.f;
         g_lastDist = g_baseDist;
         g_lastIntDist = g_baseIntDist;
         g_lastBlur = g_baseBlur;
@@ -113,10 +127,12 @@ void CaptureBaselineIfReady() {
         g_lastSunUpd = g_baseSunUpd;
         g_lastLodObj = g_baseLodObj;
         g_lastLodItem = g_baseLodItem;
+        g_lastLodAct = g_baseLodAct;
+        g_lastGrassFade = g_baseGrassFade;
         g_capturedBaseline = true;
-        Line("[FastShadows] Baseline captured (dist=%.0f intDist=%.0f blur=%d grass=%d sunUpd=%.2f objLod=%.2f itemLod=%.2f)",
+        Line("[FastShadows] Baseline captured (dist=%.0f intDist=%.0f blur=%d grass=%d sunUpd=%.2f objLod=%.2f itemLod=%.2f actLod=%.2f grassFade=%.0f)",
              g_baseDist, g_baseIntDist, static_cast<int>(g_baseBlur), static_cast<int>(g_baseGrass),
-             g_baseSunUpd, g_baseLodObj, g_baseLodItem);
+             g_baseSunUpd, g_baseLodObj, g_baseLodItem, g_baseLodAct, g_baseGrassFade);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -129,9 +145,11 @@ void ApplyTierValues(int tier) {
     float targetSunUpd = g_baseSunUpd;
     float targetLodObj = g_baseLodObj;
     float targetLodItem = g_baseLodItem;
+    float targetLodAct = g_baseLodAct;
+    float targetGrassFade = g_baseGrassFade;
 
     if (tier == 1) {
-        // MED: trim shadow distance, soften blur cost, calm sun shadow updates, APG mild LOD fade (90% objects).
+        // MED: trim shadow distance, soften blur cost, calm sun shadow updates, APG mild LOD fade.
         const float scaled = g_baseDist * 0.72f;
         targetDist = (scaled < 1200.0f) ? ((g_baseDist < 1200.0f) ? g_baseDist : 1200.0f) : scaled;
         const float intScaled = g_baseIntDist * 0.75f;
@@ -142,8 +160,16 @@ void ApplyTierValues(int tier) {
             const float oScaled = g_baseLodObj * 0.90f;
             targetLodObj = (oScaled < 3.0f) ? 3.0f : oScaled;
         }
+        if (g_baseLodAct > 3.0f) {
+            const float aScaled = g_baseLodAct * 0.85f;
+            targetLodAct = (aScaled < 3.0f) ? 3.0f : aScaled;
+        }
+        if (g_baseGrassFade > 1500.0f) {
+            const float gScaled = g_baseGrassFade * 0.80f;
+            targetGrassFade = (gScaled < 1500.0f) ? 1500.0f : gScaled;
+        }
     } else if (tier >= 2) {
-        // MASS / low FPS: stronger trim while preserving nearby shadows, APG balanced LOD fade (78% obj / 85% items).
+        // MASS / sprint / gallop: stronger trim while preserving nearby shadows and combat clarity.
         const float scaled = g_baseDist * 0.50f;
         targetDist = (scaled < 900.0f) ? ((g_baseDist < 900.0f) ? g_baseDist : 900.0f) : scaled;
         const float intScaled = g_baseIntDist * 0.55f;
@@ -158,6 +184,14 @@ void ApplyTierValues(int tier) {
         if (g_baseLodItem > 2.0f) {
             const float iScaled = g_baseLodItem * 0.85f;
             targetLodItem = (iScaled < 2.0f) ? 2.0f : iScaled;
+        }
+        if (g_baseLodAct > 3.0f) {
+            const float aScaled = g_baseLodAct * 0.70f;
+            targetLodAct = (aScaled < 3.0f) ? 3.0f : aScaled;
+        }
+        if (g_baseGrassFade > 1500.0f) {
+            const float gScaled = g_baseGrassFade * 0.55f;
+            targetGrassFade = (gScaled < 1500.0f) ? 1500.0f : gScaled;
         }
     }
 
@@ -226,6 +260,24 @@ void ApplyTierValues(int tier) {
                 g_lastLodItem = targetLodItem;
             }
         }
+        if (g_sLodAct && g_ownLodAct) {
+            if (g_appliedTier >= 0 && std::fabs(g_sLodAct->data.f - g_lastLodAct) > 0.05f) {
+                g_ownLodAct = false;
+                Line("[FastShadows] fLODFadeOutMultActors changed externally -> relinquishing");
+            } else {
+                g_sLodAct->data.f = targetLodAct;
+                g_lastLodAct = targetLodAct;
+            }
+        }
+        if (g_sGrassFade && g_ownGrassFade) {
+            if (g_appliedTier >= 0 && std::fabs(g_sGrassFade->data.f - g_lastGrassFade) > 10.0f) {
+                g_ownGrassFade = false;
+                Line("[FastShadows] fGrassStartFadeDistance changed externally -> relinquishing");
+            } else {
+                g_sGrassFade->data.f = targetGrassFade;
+                g_lastGrassFade = targetGrassFade;
+            }
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 
@@ -237,8 +289,8 @@ void ApplyTierValues(int tier) {
     g_appliedTier = tier;
 
     const char* name = (tier >= 2) ? "MASS" : (tier == 1 ? "MED" : "NORMAL");
-    Line("[FastShadows] Tier -> %s (dist=%.0f intDist=%.0f blur=%d grass=%d sunUpd=%.2f objLod=%.2f itemLod=%.2f)",
-         name, targetDist, targetIntDist, g_fsCurBlur, g_fsCurGrass, targetSunUpd, targetLodObj, targetLodItem);
+    Line("[FastShadows] Tier -> %s (dist=%.0f intDist=%.0f blur=%d grass=%d sunUpd=%.2f objLod=%.2f itemLod=%.2f actLod=%.2f grassFade=%.0f)",
+         name, targetDist, targetIntDist, g_fsCurBlur, g_fsCurGrass, targetSunUpd, targetLodObj, targetLodItem, targetLodAct, targetGrassFade);
 }
 
 }  // namespace
@@ -251,9 +303,11 @@ void InstallFastShadows() {
     g_sGrass   = VerifySetting(kRvaShadowsOnGrass, "bShadowsOnGrass:Display");
     g_sSunUpd  = VerifySetting(kRvaSunUpdateTime, "fSunShadowUpdateTime:Display");
     g_sLodObj  = VerifySetting(kRvaLodObjects, "fLODFadeOutMultObjects:LOD");
-    g_sLodItem = VerifySetting(kRvaLodItems, "fLODFadeOutMultItems:LOD");
+    g_sLodItem   = VerifySetting(kRvaLodItems, "fLODFadeOutMultItems:LOD");
+    g_sLodAct    = VerifySetting(kRvaLodActors, "fLODFadeOutMultActors:LOD");
+    g_sGrassFade = VerifySetting(kRvaGrassFade, "fGrassStartFadeDistance:Grass");
 
-    Line("[FastShadows] Ready (on=%d dist=%d intDist=%d blur=%d grass=%d sunUpd=%d objLod=%d itemLod=%d)",
+    Line("[FastShadows] Ready (on=%d dist=%d intDist=%d blur=%d grass=%d sunUpd=%d objLod=%d itemLod=%d actLod=%d grassFade=%d)",
          g_fastShadowsOn ? 1 : 0,
          g_sDist ? 1 : 0,
          g_sIntDist ? 1 : 0,
@@ -261,7 +315,9 @@ void InstallFastShadows() {
          g_sGrass ? 1 : 0,
          g_sSunUpd ? 1 : 0,
          g_sLodObj ? 1 : 0,
-         g_sLodItem ? 1 : 0);
+         g_sLodItem ? 1 : 0,
+         g_sLodAct ? 1 : 0,
+         g_sGrassFade ? 1 : 0);
 }
 
 void UpdateFastShadows(int crowdTier, float fps) {
@@ -309,6 +365,14 @@ void UpdateFastShadows(int crowdTier, float fps) {
 
     // Memory pressure floor (mirrors APG's VRAM pressure + slow frame rule using system RAM load on LE).
     if (g_lastMemLoadPct >= 90u && sFps > 1.0f && sFps < 30.0f && desired < 1) {
+        desired = 1;
+    }
+
+    // Velocity-Aware Throttling: temporarily tighten shadow/LOD tier when sprinting or galloping to smooth cell borders.
+    const float pSpeed = g_crowdPlayerSpeed;
+    if (pSpeed >= 520.0f && desired < 2) {
+        desired = 2;
+    } else if (pSpeed >= 340.0f && desired < 1) {
         desired = 1;
     }
 

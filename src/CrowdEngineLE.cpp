@@ -31,6 +31,8 @@ volatile LONG g_crowdActors = 0;
 volatile LONG g_crowdCombatActors = 0;
 volatile LONG g_crowdTotalLoaded = 0;
 volatile LONG g_crowdMassMode = 0;
+volatile float g_crowdPlayerSpeed = 0.0f;
+volatile LONG g_crowdBehindActors = 0;
 static DWORD g_lastActorScanMs = 0;
 volatile LONG g_crowdTier = 0;        // 0=Normal, 1=Medium, 2=Mass
 volatile float g_crowdFps = 0.0f;
@@ -372,11 +374,16 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
     uint32_t lookupOk = 0;
     uint32_t near10k = 0;
     uint32_t near20k = 0;
+    uint32_t behindCount = 0;
     float minDist2 = 1.0e30f;
     float closestX = 0.0f, closestY = 0.0f, closestZ = 0.0f;
     uint32_t closestForm = 0;
     float px = 0.0f, py = 0.0f, pz = 0.0f;
+    float fwdX = 0.0f, fwdY = 1.0f;
     bool hitExcept = false;
+    static float s_prevPx = 0.0f, s_prevPy = 0.0f, s_prevPz = 0.0f;
+    static uintptr_t s_prevCell = 0;
+    static DWORD s_prevPosMs = 0;
 
     __try {
         // Read player world position (+0x34 verified in SKSE 1.7.3 GameReferences.h)
@@ -387,6 +394,12 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         px = *reinterpret_cast<const float*>(player + 0x34);
         py = *reinterpret_cast<const float*>(player + 0x38);
         pz = *reinterpret_cast<const float*>(player + 0x3C);
+        // TESObjectREFR::rot.z (yaw in radians) sits at +0x30 right before pos (+0x34).
+        const float rotZ = *reinterpret_cast<const float*>(player + 0x30);
+        if (std::isfinite(rotZ)) {
+            fwdX = std::sin(rotZ);
+            fwdY = std::cos(rotZ);
+        }
 
         // Verified TESV.exe 1.9.32.0 ProcessLists tArray<ActorHandle> layout (12 bytes each: data+0, cap+4, count+8):
         //   +0x28 = highActorHandles        (active/rendered/combat actors right next to the player)
@@ -411,6 +424,26 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         //   TESObjectCELL::IsInterior = +0x2C & 1 (VA 0x00900F90: mov al, [eax+0x2C]; and al, 1)
         const uintptr_t playerCell = *reinterpret_cast<const uintptr_t*>(player + 0x40);
         const bool playerInterior = playerCell && ((*reinterpret_cast<const uint8_t*>(playerCell + 0x2C)) & 0x01u) != 0;
+
+        // Velocity-Aware Throttling: compute smoothed player speed (units/sec) ignoring cell teleports/fast travel.
+        const DWORD velNowMs = GetTickCount();
+        if (s_prevPosMs != 0 && s_prevCell == playerCell) {
+            const DWORD dtMs = velNowMs - s_prevPosMs;
+            if (dtMs >= 150u && dtMs <= 2000u) {
+                const float vdx = px - s_prevPx, vdy = py - s_prevPy, vdz = pz - s_prevPz;
+                const float dist = std::sqrt(vdx * vdx + vdy * vdy + vdz * vdz);
+                if (dist < 4000.0f) {
+                    const float instSpeed = dist * (1000.0f / static_cast<float>(dtMs));
+                    const float prevSpd = g_crowdPlayerSpeed;
+                    g_crowdPlayerSpeed = (prevSpd > 1.0f) ? (prevSpd + 0.30f * (instSpeed - prevSpd)) : instSpeed;
+                }
+            }
+        } else {
+            g_crowdPlayerSpeed = 0.0f;
+        }
+        s_prevPx = px; s_prevPy = py; s_prevPz = pz;
+        s_prevCell = playerCell;
+        s_prevPosMs = velNowMs;
 
         // Track already-seen actors across lists so nobody is double-counted
         uintptr_t seen[512];
@@ -467,23 +500,29 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                         if (d2 <= radius2) {
                             ++outNear;
                             if (sameCell) ++sameCellNear;
-                            // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
-                            bool inCombat = false;
-                            void** vtbl = *reinterpret_cast<void***>(refr);
-                            if (vtbl) {
-                                using IsInCombatFn = bool(__thiscall*)(void*);
-                                auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
-                                if (fn) {
-                                    inCombat = fn(reinterpret_cast<void*>(refr));
+                            // Directional prioritization: skip expensive combat/HiZ checks for distant actors behind the camera.
+                            const float dot = dx * fwdX + dy * fwdY;
+                            const bool behindFar = (dot < 0.0f) && (d2 > 600.0f * 600.0f);
+                            if (dot < 0.0f) ++behindCount;
+                            if (!behindFar) {
+                                // Verified in SKSE 1.7.3 GameReferences.h: Actor::IsInCombat(void) is vtable slot 0xE2 (byte offset 0x388)
+                                bool inCombat = false;
+                                void** vtbl = *reinterpret_cast<void***>(refr);
+                                if (vtbl) {
+                                    using IsInCombatFn = bool(__thiscall*)(void*);
+                                    auto fn = reinterpret_cast<IsInCombatFn>(vtbl[0xE2]);
+                                    if (fn) {
+                                        inCombat = fn(reinterpret_cast<void*>(refr));
+                                    }
                                 }
+                                if (!inCombat && combatOff) {
+                                    const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
+                                    if (cc != 0) inCombat = true;
+                                }
+                                if (inCombat) ++outCombat;
+                                TrackActorPostCombat(h, refr, inCombat, d2, ax, ay, az, GetTickCount());
+                                HiZTestSphereWorld(px, py, pz, ax, ay, az, 90.0f);
                             }
-                            if (!inCombat && combatOff) {
-                                const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
-                                if (cc != 0) inCombat = true;
-                            }
-                            if (inCombat) ++outCombat;
-                            TrackActorPostCombat(h, refr, inCombat, d2, ax, ay, az, GetTickCount());
-                            HiZTestSphereWorld(px, py, pz, ax, ay, az, 90.0f);
                         }
                     }
                 }
@@ -493,6 +532,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
             }
         }
 
+        g_crowdBehindActors = static_cast<LONG>(behindCount);
         const DWORD diagNow = GetTickCount();
         const bool suspiciousEmpty = (outTotal > 0 && outNear == 0);
         const bool suspiciousCrowd = (outNear >= 50);
