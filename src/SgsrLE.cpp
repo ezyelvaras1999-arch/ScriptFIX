@@ -196,7 +196,7 @@ void ResetSgsr() {
 
 void ApplySgsrPass(void* devicePtr) {
     if (!g_initialized || !g_sgsrOn || !IsGameplayStageActive(kStageSgsr) || !devicePtr || g_fullProfilerOpen) return;
-    if (g_sharpness <= 0.001f) return;
+    if (g_sharpness <= 0.001f || IsGameLikelyPaused()) return;
 
     const DWORD nowMs = GetTickCount();
     if (g_backoffUntilMs != 0 && static_cast<LONG>(g_backoffUntilMs - nowMs) > 0) return;
@@ -223,83 +223,113 @@ void ApplySgsrPass(void* devicePtr) {
         return;
     }
 
-    if (!g_stateBlock) {
-        if (FAILED(d->CreateStateBlock(D3DSBT_ALL, &g_stateBlock)) || !g_stateBlock) {
-            backBuf->Release();
-            g_backoffUntilMs = nowMs + 2000u;
-            return;
-        }
-    }
-
     if (FAILED(d->StretchRect(backBuf, nullptr, g_copySurf, nullptr, D3DTEXF_NONE))) {
         backBuf->Release();
         g_backoffUntilMs = nowMs + 500u;
         return;
     }
 
-    if (SUCCEEDED(g_stateBlock->Capture())) {
-        if (SUCCEEDED(d->BeginScene())) {
-            d->SetRenderTarget(0, backBuf);
-            d->SetPixelShader(g_ps);
-            d->SetTexture(0, g_copyTex);
-            d->SetFVF(kSgsrFvf);
+    // Minimal state save/restore (avoids expensive D3DSBT_ALL Capture/Apply flushes on integrated GPUs).
+    IDirect3DSurface9* prevRt = nullptr;
+    IDirect3DPixelShader9* prevPs = nullptr;
+    IDirect3DBaseTexture9* prevTex = nullptr;
+    DWORD prevFvf = 0;
+    DWORD prevRs[9] = {};
+    DWORD prevSs[5] = {};
+    float prevC0[4] = {}, prevC1[4] = {};
 
-            d->SetRenderState(D3DRS_ZENABLE, FALSE);
-            d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-            d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-            d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-            d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-            d->SetRenderState(D3DRS_LIGHTING, FALSE);
-            d->SetRenderState(D3DRS_FOGENABLE, FALSE);
-            d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
-            d->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    static constexpr D3DRENDERSTATETYPE kRsIds[9] = {
+        D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE,
+        D3DRS_CULLMODE, D3DRS_LIGHTING, D3DRS_FOGENABLE, D3DRS_SCISSORTESTENABLE,
+        D3DRS_SRGBWRITEENABLE,
+    };
+    static constexpr D3DSAMPLERSTATETYPE kSsIds[5] = {
+        D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
+        D3DSAMP_SRGBTEXTURE,
+    };
 
-            d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-            d->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-            d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-            d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-            d->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+    if (SUCCEEDED(d->BeginScene())) {
+        d->GetRenderTarget(0, &prevRt);
+        d->GetPixelShader(&prevPs);
+        d->GetTexture(0, &prevTex);
+        d->GetFVF(&prevFvf);
+        for (int i = 0; i < 9; ++i) d->GetRenderState(kRsIds[i], &prevRs[i]);
+        for (int i = 0; i < 5; ++i) d->GetSamplerState(0, kSsIds[i], &prevSs[i]);
+        d->GetPixelShaderConstantF(0, prevC0, 1);
+        d->GetPixelShaderConstantF(1, prevC1, 1);
 
-            // Zero-cost speed-reactive radial edge soften (reuses existing 4-tap neighborhood, smooth recovery when stopped).
-            static float s_speedBlur = 0.0f;
-            const float spd = g_crowdPlayerSpeed;
-            float targetBlur = 0.0f;
-            if (spd > 340.0f) {
-                targetBlur = (spd - 340.0f) / 220.0f;
-                if (targetBlur > 1.0f) targetBlur = 1.0f;
-            }
-            const float rate = (targetBlur > s_speedBlur) ? 0.12f : 0.04f;  // engage quickly, recover gently
-            s_speedBlur += (targetBlur - s_speedBlur) * rate;
-            if (s_speedBlur < 0.005f) s_speedBlur = 0.0f;
+        d->SetRenderTarget(0, backBuf);
+        d->SetPixelShader(g_ps);
+        d->SetTexture(0, g_copyTex);
+        d->SetFVF(kSgsrFvf);
 
-            const float invW = 1.0f / static_cast<float>(desc.Width);
-            const float invH = 1.0f / static_cast<float>(desc.Height);
-            const float c0[4] = {invW, invH, g_sharpness, g_edgeThreshold};
-            const float c1[4] = {0.5f * invW, 0.5f * invH, s_speedBlur, 0.0f};
-            d->SetPixelShaderConstantF(0, c0, 1);
-            d->SetPixelShaderConstantF(1, c1, 1);
+        d->SetRenderState(D3DRS_ZENABLE, FALSE);
+        d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+        d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+        d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        d->SetRenderState(D3DRS_LIGHTING, FALSE);
+        d->SetRenderState(D3DRS_FOGENABLE, FALSE);
+        d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        d->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
 
-            const float x0 = -0.5f;
-            const float y0 = -0.5f;
-            const float x1 = static_cast<float>(desc.Width) - 0.5f;
-            const float y1 = static_cast<float>(desc.Height) - 0.5f;
-            const SgsrVertex quad[4] = {
-                {x0, y0, 0.0f, 1.0f, 0.0f, 0.0f},
-                {x1, y0, 0.0f, 1.0f, 1.0f, 0.0f},
-                {x0, y1, 0.0f, 1.0f, 0.0f, 1.0f},
-                {x1, y1, 0.0f, 1.0f, 1.0f, 1.0f},
-            };
-            d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(SgsrVertex));
-            d->EndScene();
+        d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        d->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        d->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
 
-            if (!g_loggedLive) {
-                g_loggedLive = true;
-                Line("[SGSR] LIVE (%ux%u fmt=%u sharpness=%.2f edge=%.3f)",
-                     desc.Width, desc.Height, static_cast<unsigned>(desc.Format),
-                     g_sharpness, g_edgeThreshold);
-            }
+        // Zero-cost speed-reactive radial edge soften (reuses existing 4-tap neighborhood, smooth recovery when stopped).
+        static float s_speedBlur = 0.0f;
+        const float spd = g_crowdPlayerSpeed;
+        float targetBlur = 0.0f;
+        if (spd > 340.0f) {
+            targetBlur = (spd - 340.0f) / 220.0f;
+            if (targetBlur > 1.0f) targetBlur = 1.0f;
         }
-        g_stateBlock->Apply();
+        const float rate = (targetBlur > s_speedBlur) ? 0.12f : 0.04f;  // engage quickly, recover gently
+        s_speedBlur += (targetBlur - s_speedBlur) * rate;
+        if (s_speedBlur < 0.005f) s_speedBlur = 0.0f;
+
+        const float invW = 1.0f / static_cast<float>(desc.Width);
+        const float invH = 1.0f / static_cast<float>(desc.Height);
+        const float c0[4] = {invW, invH, g_sharpness, g_edgeThreshold};
+        const float c1[4] = {0.5f * invW, 0.5f * invH, s_speedBlur, 0.0f};
+        d->SetPixelShaderConstantF(0, c0, 1);
+        d->SetPixelShaderConstantF(1, c1, 1);
+
+        const float x0 = -0.5f;
+        const float y0 = -0.5f;
+        const float x1 = static_cast<float>(desc.Width) - 0.5f;
+        const float y1 = static_cast<float>(desc.Height) - 0.5f;
+        const SgsrVertex quad[4] = {
+            {x0, y0, 0.0f, 1.0f, 0.0f, 0.0f},
+            {x1, y0, 0.0f, 1.0f, 1.0f, 0.0f},
+            {x0, y1, 0.0f, 1.0f, 0.0f, 1.0f},
+            {x1, y1, 0.0f, 1.0f, 1.0f, 1.0f},
+        };
+        d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(SgsrVertex));
+
+        d->SetPixelShaderConstantF(0, prevC0, 1);
+        d->SetPixelShaderConstantF(1, prevC1, 1);
+        for (int i = 0; i < 5; ++i) d->SetSamplerState(0, kSsIds[i], prevSs[i]);
+        for (int i = 0; i < 9; ++i) d->SetRenderState(kRsIds[i], prevRs[i]);
+        d->SetFVF(prevFvf);
+        d->SetTexture(0, prevTex);
+        d->SetPixelShader(prevPs);
+        d->SetRenderTarget(0, prevRt);
+        d->EndScene();
+
+        if (prevTex) prevTex->Release();
+        if (prevPs) prevPs->Release();
+        if (prevRt) prevRt->Release();
+
+        if (!g_loggedLive) {
+            g_loggedLive = true;
+            Line("[SGSR] LIVE (%ux%u fmt=%u sharpness=%.2f edge=%.3f, fastState=1)",
+                 desc.Width, desc.Height, static_cast<unsigned>(desc.Format),
+                 g_sharpness, g_edgeThreshold);
+        }
     }
 
     backBuf->Release();

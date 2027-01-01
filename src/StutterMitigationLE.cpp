@@ -223,7 +223,7 @@ __declspec(naked) void Detour_SkipInexact() {
     skip_cw:
         add esp, 12
         pop edx
-        lock inc dword ptr [g_smSkipInexactCount]
+        inc dword ptr [g_smSkipInexactCount]
         ret
     }
 }

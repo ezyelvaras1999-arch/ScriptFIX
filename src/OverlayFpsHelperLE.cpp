@@ -355,7 +355,8 @@ void ResetOverlayFpsHelper() {
 void OverlayFpsHelperTick(DWORD nowMs) {
     if (!g_initialized || !g_overlayHelperOn || !g_nioverridePresent || !g_cacheCsInit) return;
     if (IsGameLikelyPaused(nowMs)) return;
-    if ((nowMs - g_lastScanMs) < g_intervalMs) return;
+    const DWORD effInterval = (g_ovlHidden == 0 && g_intervalMs < 500u) ? 500u : g_intervalMs;
+    if ((nowMs - g_lastScanMs) < effInterval) return;
 
     // Non-blocking re-entrancy guard: HookProcessListsUpdate can run on AILinearTaskThread.
     if (InterlockedCompareExchange(&g_tickBusy, 1, 0) != 0) return;

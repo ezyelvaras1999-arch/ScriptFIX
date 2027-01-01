@@ -92,17 +92,14 @@ void __fastcall HookLightUpdateLOD(uintptr_t bsLight, uintptr_t /*edx*/, uintptr
         return;
     }
 
-    InterlockedIncrement64(&g_ldCalls);
+    ++g_ldCalls;
 
-    bool dead = false;
-    __try {
-        const uintptr_t niLight = *reinterpret_cast<const uintptr_t*>(bsLight + kOffBsLight);
-        if (niLight) {
-            dead = IsDeadLight(niLight);
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        dead = false;
+    const uintptr_t niLight = *reinterpret_cast<const uintptr_t*>(bsLight + kOffBsLight);
+    if (!niLight || !IsDeadLight(niLight)) {
+        g_origLightUpdateLOD(bsLight, 0, culler);
+        return;
     }
+    const bool dead = true;
 
     if (dead) {
         InterlockedIncrement64(&g_ldDeadCulled);
