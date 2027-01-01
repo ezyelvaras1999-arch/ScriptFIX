@@ -204,6 +204,11 @@ DWORD WINAPI CountsLoop(void*) {
         if (g_animEventGuardInstalled) {
             Line("animGuard caught=%ld", g_animEventCaught);
         }
+        if (g_smFastFabsPatched || g_smSkipInexactPatched || g_smPaceLodPatched || g_smPacedUnloadPatched) {
+            Line("stutter inexactSkip=%ld lodDef=%ld lodReq=%ld unlQ=%ld unlD=%ld unlPeak=%ld",
+                 g_smSkipInexactCount, g_smLodDeferred, g_smLodRequeues,
+                 g_smUnloadQueued, g_smUnloadDrained, g_smUnloadPeak);
+        }
     }
 }
 
@@ -245,6 +250,7 @@ void Install() {
     InstallBSSpinLockFast();
     InstallShaderLookupCache();
     InstallLightDetail();
+    InstallStutterMitigation();
 
     if (Ini("LogStats", 1)) {
         if (const HANDLE thread = CreateThread(nullptr, 0, &CountsLoop, nullptr, 0, nullptr))
@@ -275,7 +281,7 @@ void __cdecl OnMessage(Message* msg) {
         LogHavokSigCacheStats();
         InitOverlayFpsHelper();
     }
-    if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); ResetOverlayFpsHelper(); }  // kPreLoadGame, kNewGame
+    if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); ResetOverlayFpsHelper(); FlushPacedCellUnload("load/new"); }  // kPreLoadGame, kNewGame
     if (msg->type == 3 || msg->type == 7) {                       // kPostLoadGame, kNewGame
         if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
         CheckWatchedSites();

@@ -402,6 +402,26 @@ extern volatile LONG64 g_flCacheInvalidations;
 void InstallFastShadows();
 void UpdateFastShadows(int crowdTier, float fps);
 
+// --- StutterMitigation LE (StutterMitigationLE.cpp) ---
+void InstallStutterMitigation();
+void OnStutterFrameTick();
+void FlushPacedCellUnload(const char* why);
+extern bool g_fastFabsOn;
+extern bool g_skipInexactOn;
+extern bool g_paceLodBuildOn;
+extern bool g_pacedCellUnloadOn;
+extern bool g_stutterEngineTweaksOn;
+extern volatile LONG g_smFastFabsPatched;
+extern volatile LONG g_smSkipInexactPatched;
+extern volatile LONG g_smPaceLodPatched;
+extern volatile LONG g_smPacedUnloadPatched;
+extern volatile LONG g_smSkipInexactCount;
+extern volatile LONG g_smLodDeferred;
+extern volatile LONG g_smLodRequeues;
+extern volatile LONG g_smUnloadQueued;
+extern volatile LONG g_smUnloadDrained;
+extern volatile LONG g_smUnloadPeak;
+
 // --- SGSR single-pass D3D9 ps_3_0 (SgsrLE.cpp) ---
 void InitSgsr();
 void ResetSgsr();

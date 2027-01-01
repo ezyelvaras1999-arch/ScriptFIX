@@ -89,7 +89,17 @@ char g_iniModName[80] = {};
 int g_iniScroll = 0;
 bool g_iniSavedFlash = false;
 bool g_iniNotFound = false;
-void DrawScrollbar(float x, float y, float h, int count, int maxRows, int scrollPos);
+struct ScrollbarState {
+    bool valid;
+    float x, y, w, h;
+    float thumbY, thumbH;
+    int maxScr;
+    int targetId;  // 1=tab1, 2=tab2, 3=tab3, 4=ini
+};
+ScrollbarState g_activeSb = {};
+bool g_draggingSb = false;
+float g_dragSbOffsetY = 0.0f;
+void DrawScrollbar(float x, float y, float h, int count, int maxRows, int scrollPos, int targetId);
 void RenderIniModal(int screenW, int screenH);
 
 // Live telemetry sampled every 250 ms
@@ -533,6 +543,7 @@ void RenderBucketBars(float x, float y, float w, float rowH, float fontPx) {
 }
 
 void RenderFullProfiler(int screenW, int screenH) {
+    g_activeSb.valid = false;
     int fx, fy, fw, fh;
     GetFullRect(screenW, screenH, fx, fy, fw, fh);
     const float x = static_cast<float>(fx), y = static_cast<float>(fy);
@@ -704,12 +715,13 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
-        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr);
+        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr, 1);
+        const float rowBgW = (count > maxRows) ? (cw - 12.0f) : cw;
 
         for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
             const ws::TopScriptInfo& ts = g_fpScripts[scr + r];
             const float ry = listY + r * rowH;
-            if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
+            if ((r & 1) == 1) AddRect(cx, ry, rowBgW, rowH, 0x35252E38);
             const float pct = g_fpRolling ? ts.rollPct : ts.sharePct;
             const float ms = g_fpRolling ? ts.rollMs : ts.totalMs;
             const LONG64 sl = g_fpRolling ? ts.rollSlices : ts.slices;
@@ -778,12 +790,12 @@ void RenderFullProfiler(int screenW, int screenH) {
         const float hy = cy + 136.0f;
         AddRect(cx, hy, cw, 24.0f, g_colHeader);
         const float cName = cx + 8.0f;
-        const float cBuck = cx + cw - 432.0f;
-        const float cAll = cx + cw - 306.0f;
-        const float cHitch = cx + cw - 236.0f;
-        const float cBlame = cx + cw - 166.0f;
-        const float cHits = cx + cw - 98.0f;
-        const float cIni = cx + cw - 40.0f;
+        const float cBuck = cx + cw - 442.0f;
+        const float cAll = cx + cw - 316.0f;
+        const float cHitch = cx + cw - 246.0f;
+        const float cBlame = cx + cw - 176.0f;
+        const float cHits = cx + cw - 108.0f;
+        const float cIni = cx + cw - 50.0f;
         auto drawDCol = [&](float hx, float hw, int colId, const char* label) {
             const bool active = (g_fpDllSort == colId);
             if (active) AddRect(hx - 4.0f, hy + 21.5f, hw, 2.5f, g_colAccent);
@@ -791,7 +803,7 @@ void RenderFullProfiler(int screenW, int screenH) {
             _snprintf_s(hbuf, sizeof hbuf, _TRUNCATE, active ? (g_fpDllAsc ? "%s ^" : "%s v") : "%s", label);
             AddText(hx, hy + 4.0f, hw - 4.0f, active ? 0xFFFFFFFF : g_colAccent, hbuf, 12.0f);
         };
-        drawDCol(cName, cw - 446.0f, 0, g_fpDllModsOnly ? "Mod / SKSE DLL" : "Modulo / DLL");
+        drawDCol(cName, cw - 456.0f, 0, g_fpDllModsOnly ? "Mod / SKSE DLL" : "Modulo / DLL");
         drawDCol(cBuck, 122.0f, 1, "Subsistema");
         drawDCol(cAll, 66.0f, 2, "Geral %");
         drawDCol(cHitch, 66.0f, 3, "Hitch %");
@@ -812,7 +824,8 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
-        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr);
+        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr, 2);
+        const float rowBgW = (count > maxRows) ? (cw - 12.0f) : cw;
 
         if (count == 0 && g_fpDllModsOnly) {
             AddText(cx + 12.0f, listY + 12.0f, cw - 24.0f, g_colMuted,
@@ -822,7 +835,7 @@ void RenderFullProfiler(int screenW, int screenH) {
         for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
             const ws::TopDllInfo& td = g_fpDlls[scr + r];
             const float ry = listY + r * rowH;
-            if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
+            if ((r & 1) == 1) AddRect(cx, ry, rowBgW, rowH, 0x35252E38);
             const float pct = g_fpDllHitch ? td.hitchPct : (g_fpDllBlame ? td.blamePct : td.sharePct);
             const bool hot = g_fpDllHitch ? (td.hitchPct >= 15.0f) : (pct >= 12.0f);
             const bool warm = !hot && (pct >= 4.0f);
@@ -836,9 +849,9 @@ void RenderFullProfiler(int screenW, int screenH) {
             if (td.calm) {
                 char cbuf[64];
                 _snprintf_s(cbuf, sizeof cbuf, _TRUNCATE, "[CALM] %s", td.name);
-                AddText(cName, ry + 2.5f, cw - 450.0f, g_colAccent, cbuf, 12.5f);
+                AddText(cName, ry + 2.5f, cw - 460.0f, g_colAccent, cbuf, 12.5f);
             } else {
-                AddText(cName, ry + 2.5f, cw - 450.0f, rc, td.name, 12.5f);
+                AddText(cName, ry + 2.5f, cw - 460.0f, rc, td.name, 12.5f);
             }
             AddText(cBuck, ry + 2.5f, 120.0f, BucketColor(td.bucket), BucketLabel(td.bucket), 12.0f);
             _snprintf_s(buf, sizeof buf, _TRUNCATE, "%5.1f%%", td.sharePct);
@@ -877,7 +890,8 @@ void RenderFullProfiler(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (scr > maxScr) scr = maxScr;
         if (scr < 0) scr = 0;
-        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr);
+        DrawScrollbar(cx + cw - 8.0f, listY, maxRows * rowH, count, maxRows, scr, 3);
+        const float rowBgW = (count > maxRows) ? (cw - 12.0f) : cw;
 
         if (count == 0) {
             AddText(cx + 8.0f, listY + 6.0f, cw - 16.0f, g_colMuted, "Sem eventos registados ainda (hitches, picos de script, fila alta).", 13.0f);
@@ -885,7 +899,7 @@ void RenderFullProfiler(int screenW, int screenH) {
             for (int r = 0; r < maxRows && (scr + r) < count; ++r) {
                 const ws::LogEvent& ev = g_fpLogs[scr + r];
                 const float ry = listY + r * rowH;
-                if ((r & 1) == 1) AddRect(cx, ry, cw, rowH, 0x35252E38);
+                if ((r & 1) == 1) AddRect(cx, ry, rowBgW, rowH, 0x35252E38);
                 const char* tag = "INFO";
                 DWORD col = g_colMuted;
                 switch (ev.kind) {
@@ -1294,6 +1308,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
     } else if (drawnInKhaos == 0 && d && !menuOpen && !ws::g_fullProfilerOpen) {
         ws::ApplySgsrPass(d);
     }
+    ws::OnStutterFrameTick();
     return g_origPresent(d, src, dst, wnd, dirty);
 }
 
@@ -1505,21 +1520,63 @@ void StepIniEntry(IniEntry& e, int dir) {
     }
 }
 
-void DrawScrollbar(float x, float y, float h, int count, int maxRows, int scrollPos) {
+int* ResolveScrollTarget(int targetId) {
+    if (targetId == 4) return &g_iniScroll;
+    if (targetId >= 1 && targetId <= 3) return &g_fpScroll[targetId];
+    return nullptr;
+}
+
+void UpdateScrollFromMouseY(int my) {
+    if (!g_activeSb.valid) return;
+    int* dst = ResolveScrollTarget(g_activeSb.targetId);
+    if (!dst || g_activeSb.maxScr <= 0) return;
+    const float travel = g_activeSb.h - g_activeSb.thumbH;
+    float frac = (travel > 1.0f) ? ((static_cast<float>(my) - g_dragSbOffsetY - g_activeSb.y) / travel) : 0.0f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    int next = static_cast<int>(frac * static_cast<float>(g_activeSb.maxScr) + 0.5f);
+    if (next < 0) next = 0;
+    if (next > g_activeSb.maxScr) next = g_activeSb.maxScr;
+    *dst = next;
+}
+
+void DrawScrollbar(float x, float y, float h, int count, int maxRows, int scrollPos, int targetId) {
     if (count <= maxRows || maxRows <= 0 || h <= 16.0f) return;
-    const float trackW = 6.0f;
-    AddRect(x, y, trackW, h, 0x80202630);
+    const float trackW = 8.0f;
     const float visRatio = static_cast<float>(maxRows) / static_cast<float>(count);
     float thumbH = h * visRatio;
-    if (thumbH < 20.0f) thumbH = 20.0f;
+    if (thumbH < 24.0f) thumbH = 24.0f;
     if (thumbH > h) thumbH = h;
     const int maxScr = count - maxRows;
     const float frac = maxScr > 0 ? (static_cast<float>(scrollPos) / static_cast<float>(maxScr)) : 0.0f;
     const float thumbY = y + (h - thumbH) * frac;
-    AddRect(x, thumbY, trackW, thumbH, g_colAccent);
+
+    const bool hovered = (g_spCursorX >= static_cast<int>(x - 3.0f) && g_spCursorX <= static_cast<int>(x + trackW + 3.0f) &&
+                          g_spCursorY >= static_cast<int>(y) && g_spCursorY <= static_cast<int>(y + h));
+    const bool active = g_draggingSb && (g_activeSb.targetId == targetId);
+
+    // Track with subtle Nordic border
+    AddRect(x, y, trackW, h, 0xA8131821);
+    AddRect(x, y, 1.0f, h, kNordicRule);
+    AddRect(x + trackW - 1.0f, y, 1.0f, h, kNordicRule);
+    AddRect(x, y, trackW, 1.0f, kNordicRule);
+    AddRect(x, y + h - 1.0f, trackW, 1.0f, kNordicRule);
+    // Thumb
+    AddRect(x + 1.0f, thumbY, trackW - 2.0f, thumbH, (active || hovered) ? 0xFFE6C886 : g_colAccent);
+
+    g_activeSb.valid = true;
+    g_activeSb.x = x;
+    g_activeSb.y = y;
+    g_activeSb.w = trackW;
+    g_activeSb.h = h;
+    g_activeSb.thumbY = thumbY;
+    g_activeSb.thumbH = thumbH;
+    g_activeSb.maxScr = maxScr;
+    g_activeSb.targetId = targetId;
 }
 
 void RenderIniModal(int screenW, int screenH) {
+    g_activeSb.valid = false;
     int fx, fy, fw, fh;
     GetFullRect(screenW, screenH, fx, fy, fw, fh);
     const float mx = static_cast<float>(fx + 60);
@@ -1552,18 +1609,19 @@ void RenderIniModal(int screenW, int screenH) {
         const int maxScr = count > maxRows ? (count - maxRows) : 0;
         if (g_iniScroll > maxScr) g_iniScroll = maxScr;
         if (g_iniScroll < 0) g_iniScroll = 0;
-        DrawScrollbar(mx + mw - 12.0f, listY, maxRows * rowH, count, maxRows, g_iniScroll);
+        DrawScrollbar(mx + mw - 14.0f, listY, maxRows * rowH, count, maxRows, g_iniScroll, 4);
+        const float iniRowW = (count > maxRows) ? (mw - 28.0f) : (mw - 20.0f);
 
         for (int r = 0; r < maxRows && (g_iniScroll + r) < count; ++r) {
             const IniEntry& e = g_iniEntries[g_iniScroll + r];
             const float ry = listY + r * rowH;
             if (e.isSection) {
-                AddRect(mx + 10.0f, ry, mw - 20.0f, rowH - 1.0f, g_colHeader);
+                AddRect(mx + 10.0f, ry, iniRowW, rowH - 1.0f, g_colHeader);
                 char sbuf[80];
                 _snprintf_s(sbuf, sizeof sbuf, _TRUNCATE, "[%s]", e.section);
-                AddText(mx + 16.0f, ry + 3.0f, mw - 32.0f, g_colAccent, sbuf, 12.5f);
+                AddText(mx + 16.0f, ry + 3.0f, iniRowW - 12.0f, g_colAccent, sbuf, 12.5f);
             } else {
-                if ((r & 1) == 1) AddRect(mx + 10.0f, ry, mw - 20.0f, rowH, 0x30252E38);
+                if ((r & 1) == 1) AddRect(mx + 10.0f, ry, iniRowW, rowH, 0x30252E38);
                 AddText(mx + 22.0f, ry + 3.0f, mw - 270.0f, e.dirty ? g_colWarn : g_colText, e.key, 12.5f);
                 const float valX = mx + mw - 236.0f;
                 if (e.isBool) {
@@ -1916,10 +1974,11 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         return true;
     }
     if (msg == WM_LBUTTONUP) {
-        const bool had = g_mouseCaptured || g_dragging || g_draggingHud;
+        const bool had = g_mouseCaptured || g_dragging || g_draggingHud || g_draggingSb;
         g_mouseCaptured = false;
         g_dragging = false;
         g_draggingHud = false;
+        g_draggingSb = false;
         g_savedFlash = false;
         g_csvFlash = false;
         return menuOpen || had;
@@ -1937,7 +1996,9 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
     }
 
     if (msg == WM_MOUSEMOVE) {
-        if (g_draggingHud && (wp & MK_LBUTTON)) {
+        if (g_draggingSb && (wp & MK_LBUTTON)) {
+            UpdateScrollFromMouseY(my);
+        } else if (g_draggingHud && (wp & MK_LBUTTON)) {
             int hx, hy, hw, hh;
             GetHudRect(g_width, g_height, hx, hy, hw, hh);
             int nx = mx - g_dragDX, ny = my - g_dragDY;
@@ -1953,6 +2014,7 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         } else {
             g_dragging = false;
             g_draggingHud = false;
+            g_draggingSb = false;
         }
         return menuOpen;
     }
@@ -1975,6 +2037,18 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
             if (!g_iniNotFound) {
                 if (mx >= ix + iw - 122 && mx <= ix + iw - 14 && my >= iy + ih - 36 && my <= iy + ih - 10) {
                     SaveModIni();
+                    return true;
+                }
+                if (g_activeSb.valid && g_activeSb.targetId == 4 &&
+                    mx >= g_activeSb.x - 4.0f && mx <= g_activeSb.x + g_activeSb.w + 4.0f &&
+                    my >= g_activeSb.y && my <= g_activeSb.y + g_activeSb.h) {
+                    if (my >= g_activeSb.thumbY && my <= g_activeSb.thumbY + g_activeSb.thumbH) {
+                        g_dragSbOffsetY = static_cast<float>(my) - g_activeSb.thumbY;
+                    } else {
+                        g_dragSbOffsetY = g_activeSb.thumbH * 0.5f;
+                        UpdateScrollFromMouseY(my);
+                    }
+                    g_draggingSb = true;
                     return true;
                 }
                 const int listY = iy + 52;
@@ -2020,6 +2094,18 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
         const int cx = fx + pad;
         const int cy = tabY + tabH + 12;
         const int cw = fw - pad * 2;
+        if (g_activeSb.valid && g_activeSb.targetId == g_fpTab &&
+            mx >= g_activeSb.x - 4.0f && mx <= g_activeSb.x + g_activeSb.w + 4.0f &&
+            my >= g_activeSb.y && my <= g_activeSb.y + g_activeSb.h) {
+            if (my >= g_activeSb.thumbY && my <= g_activeSb.thumbY + g_activeSb.thumbH) {
+                g_dragSbOffsetY = static_cast<float>(my) - g_activeSb.thumbY;
+            } else {
+                g_dragSbOffsetY = g_activeSb.thumbH * 0.5f;
+                UpdateScrollFromMouseY(my);
+            }
+            g_draggingSb = true;
+            return true;
+        }
         if (g_fpTab == 1) {
             if (my >= cy && my <= cy + 28) {
                 if (mx >= cx && mx <= cx + 118) { g_fpRolling = !g_fpRolling; g_fpScroll[1] = 0; }
@@ -2069,12 +2155,12 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                 }
             } else if (my >= cy + 136 && my <= cy + 160) {
                 int col = -1;
-                if (mx < cx + cw - 436) col = 0;       // Modulo / DLL
-                else if (mx < cx + cw - 310) col = 1;  // Subsistema
-                else if (mx < cx + cw - 240) col = 2;  // Geral %
-                else if (mx < cx + cw - 170) col = 3;  // Hitch %
-                else if (mx < cx + cw - 102) col = 4;  // Blame %
-                else if (mx < cx + cw - 44) col = 5;   // Hits
+                if (mx < cx + cw - 446) col = 0;       // Modulo / DLL
+                else if (mx < cx + cw - 320) col = 1;  // Subsistema
+                else if (mx < cx + cw - 250) col = 2;  // Geral %
+                else if (mx < cx + cw - 180) col = 3;  // Hitch %
+                else if (mx < cx + cw - 112) col = 4;  // Blame %
+                else if (mx < cx + cw - 54) col = 5;   // Hits
                 if (col >= 0) {
                     if (g_fpDllSort == col) g_fpDllAsc = !g_fpDllAsc;
                     else { g_fpDllSort = col; g_fpDllAsc = (col == 0 || col == 1); }
@@ -2085,7 +2171,7 @@ extern "C" __declspec(dllexport) bool KHAOS_ProcessWndProc(void* hwnd, unsigned 
                 const int count = ws::CopyAllDlls(g_fpDlls, ws::kMaxAllDlls, g_fpDllHitch, g_fpDllBlame,
                                                   g_fpDllModsOnly, g_fpDllSort, g_fpDllAsc);
                 if (rowIdx >= 0 && rowIdx < count) {
-                    if (g_fpDlls[rowIdx].bucket == 1 && mx >= cx + cw - 42) {
+                    if (g_fpDlls[rowIdx].bucket == 1 && mx >= cx + cw - 52 && mx <= cx + cw - 14) {
                         OpenModIni(g_fpDlls[rowIdx].name);
                     } else {
                         ws::ToggleCalmDll(g_fpDlls[rowIdx].name);

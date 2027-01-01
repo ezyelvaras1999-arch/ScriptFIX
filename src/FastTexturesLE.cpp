@@ -100,6 +100,21 @@ UINT ComputeDxtRowBytes(UINT w, D3DFORMAT fmt) {
     return blocksX * blockBytes;
 }
 
+UINT EffectiveMipSkip(UINT maxEdge) {
+    if (g_fastTexturesMipSkip <= 0) return 0u;
+    UINT skip = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
+    const float spd = g_crowdPlayerSpeed;
+    // Velocity-aware mip boost: while running/galloping across cells, clamp incoming
+    // large textures (>= 1024px) to mipSkip 2 to cut cell-border VRAM/upload bursts.
+    if (spd >= 340.0f && maxEdge >= 1024u && skip < 2u) {
+        return 2u;
+    }
+    if (spd >= 180.0f && maxEdge >= 2048u && skip < 2u) {
+        return 2u;
+    }
+    return skip;
+}
+
 HRESULT STDMETHODCALLTYPE HookCreateTexture(
     IDirect3DDevice9* dev,
     UINT Width,
@@ -119,7 +134,7 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
         Pool == D3DPOOL_DEFAULT && IsCompressedDxt(Format) &&
         g_fastTexturesMipSkip > 0 && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) &&
         (Levels == 0u || Levels >= 5u) && ppTexture) {
-        const UINT skipMax = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
+        const UINT skipMax = EffectiveMipSkip(maxEdge);
         UINT skip = 0;
         UINT nw = Width, nh = Height;
         UINT testEdge = maxEdge;
@@ -165,7 +180,7 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
         ppTexture && *ppTexture) {
         const UINT realLevels = (*ppTexture)->GetLevelCount();
         if (realLevels >= 5u) {
-            const UINT skip = static_cast<UINT>(g_fastTexturesMipSkip > 2 ? 2 : g_fastTexturesMipSkip);
+            const UINT skip = EffectiveMipSkip(maxEdge);
             UINT safeSkip = 0;
             UINT testEdge = maxEdge;
             while (safeSkip < skip && testEdge >= 1024u && (realLevels - safeSkip) > 4u) {

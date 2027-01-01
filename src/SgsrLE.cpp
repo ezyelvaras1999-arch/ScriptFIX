@@ -7,7 +7,7 @@
 
 namespace ws {
 
-bool g_sgsrOn = false;
+bool g_sgsrOn = true;
 
 namespace {
 
@@ -181,7 +181,7 @@ bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT fmt) {
 }  // namespace
 
 void InitSgsr() {
-    g_sgsrOn = Ini("SGSR", 0) != 0;
+    g_sgsrOn = Ini("SGSR", 1) != 0;
     const float sh = IniFloat("SGSRSharpness", 0.50f);
     const float et = IniFloat("SGSREdgeThreshold", 0.05f);
     g_sharpness = (sh >= 0.0f && sh <= 2.0f) ? sh : 0.50f;

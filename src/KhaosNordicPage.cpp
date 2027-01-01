@@ -39,6 +39,7 @@ enum SettingId : unsigned {
     IdFastShadows,
     IdFastLoad,
     IdShaderLookupCache,
+    IdSgsr,
 
     // Tab 2: HUD & Monitor
     IdHudEnabled,
@@ -98,6 +99,7 @@ float __cdecl ReadSetting(unsigned id) {
         case IdFastShadows:        return ws::g_fastShadowsOn ? 1.0f : 0.0f;
         case IdFastLoad:           return ws::g_fastLoadOn ? 1.0f : 0.0f;
         case IdShaderLookupCache:  return ws::g_shaderCacheOn ? 1.0f : 0.0f;
+        case IdSgsr:               return ws::g_sgsrOn ? 1.0f : 0.0f;
 
         case IdHudEnabled:         return ws::g_hudEnabled ? 1.0f : 0.0f;
         case IdHudAlwaysVisible:   return ws::g_hudAlwaysVisible ? 1.0f : 0.0f;
@@ -196,6 +198,10 @@ void __cdecl WriteSetting(unsigned id, float value) {
             ws::g_shaderCacheOn = on;
             WriteIniInt("ShaderLookupCache", on ? 1 : 0);
             break;
+        case IdSgsr:
+            ws::g_sgsrOn = on;
+            WriteIniInt("SGSR", on ? 1 : 0);
+            break;
 
         case IdHudEnabled:         ws::g_hudEnabled = on; break;
         case IdHudAlwaysVisible:   ws::g_hudAlwaysVisible = on; break;
@@ -273,6 +279,7 @@ constexpr Setting kFastSettings[] = {
     {IdFastShadows,         "FastShadows (Adaptive)",Check},
     {IdFastLoad,            "FastLoad (Screens)",    Check},
     {IdShaderLookupCache,   "Shader Lookup Cache",   Check},
+    {IdSgsr,                "SGSR (Sharpen + Blur)", Check},
 };
 
 constexpr Setting kHudSettings[] = {
