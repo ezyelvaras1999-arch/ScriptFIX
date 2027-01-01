@@ -1,0 +1,290 @@
+// SgsrLE.cpp — Single-pass SGSR-inspired edge-adaptive upscaling/sharpening shader for Skyrim LE (D3D9 ps_3_0).
+// Zero external link dependencies: dynamically loads d3dcompiler_47.dll (fallback d3dcompiler_43.dll) at runtime.
+#include "Common.h"
+#include <d3d9.h>
+#include <cstring>
+#include <cmath>
+
+namespace ws {
+
+bool g_sgsrOn = false;
+
+namespace {
+
+// Minimal COM interface shim for ID3DBlob so we don't require <d3dcompiler.h> or d3dcompiler.lib.
+struct SgsrBlob : public IUnknown {
+    virtual void* STDMETHODCALLTYPE GetBufferPointer() = 0;
+    virtual SIZE_T STDMETHODCALLTYPE GetBufferSize() = 0;
+};
+
+using D3DCompileFn = HRESULT(WINAPI*)(
+    LPCVOID pSrcData, SIZE_T SrcDataSize, LPCSTR pSourceName,
+    const void* pDefines, void* pInclude,
+    LPCSTR pEntrypoint, LPCSTR pTarget,
+    UINT Flags1, UINT Flags2,
+    SgsrBlob** ppCode, SgsrBlob** ppErrorMsgs);
+
+// Single-pass SGSR-inspired edge-adaptive sharpening in native D3D9 ps_3_0.
+// c0 = (invW, invH, sharpness, edgeThreshold)
+// c1 = (halfTexelX, halfTexelY, 0, 0)
+static const char kSgsrPsSource[] =
+    "sampler2D s0 : register(s0);\n"
+    "float4 c0 : register(c0);\n"
+    "float4 c1 : register(c1);\n"
+    "float Luma(float3 c) {\n"
+    "    return dot(c, float3(0.299, 0.587, 0.114));\n"
+    "}\n"
+    "float4 main(float2 uv : TEXCOORD0) : COLOR0 {\n"
+    "    float2 du = float2(c0.x, 0.0);\n"
+    "    float2 dv = float2(0.0, c0.y);\n"
+    "    float3 cc = tex2D(s0, uv).rgb;\n"
+    "    float3 cl = tex2D(s0, uv - du).rgb;\n"
+    "    float3 cr = tex2D(s0, uv + du).rgb;\n"
+    "    float3 ct = tex2D(s0, uv - dv).rgb;\n"
+    "    float3 cb = tex2D(s0, uv + dv).rgb;\n"
+    "    float lc = Luma(cc);\n"
+    "    float ll = Luma(cl);\n"
+    "    float lr = Luma(cr);\n"
+    "    float lt = Luma(ct);\n"
+    "    float lb = Luma(cb);\n"
+    "    float minL = min(lc, min(min(ll, lr), min(lt, lb)));\n"
+    "    float maxL = max(lc, max(max(ll, lr), max(lt, lb)));\n"
+    "    float contrast = maxL - minL;\n"
+    "    if (contrast < c0.w) return float4(cc, 1.0);\n"
+    "    float avgL = 0.25 * (ll + lr + lt + lb);\n"
+    "    float edge = abs(lc - avgL) / (contrast + 1e-4);\n"
+    "    float weight = saturate(edge) * c0.z;\n"
+    "    float3 lap = cc - 0.25 * (cl + cr + ct + cb);\n"
+    "    float3 outC = cc + lap * weight;\n"
+    "    float3 minC = min(cc, min(min(cl, cr), min(ct, cb)));\n"
+    "    float3 maxC = max(cc, max(max(cl, cr), max(ct, cb)));\n"
+    "    return float4(clamp(outC, minC, maxC), 1.0);\n"
+    "}\n";
+
+struct SgsrVertex {
+    float x, y, z, rhw;
+    float u, v;
+};
+constexpr DWORD kSgsrFvf = D3DFVF_XYZRHW | D3DFVF_TEX1;
+
+float g_sharpness = 0.50f;
+float g_edgeThreshold = 0.05f;
+bool g_initialized = false;
+bool g_compileFailed = false;
+bool g_loggedLive = false;
+DWORD g_backoffUntilMs = 0;
+
+IDirect3DDevice9* g_dev = nullptr;
+IDirect3DPixelShader9* g_ps = nullptr;
+IDirect3DTexture9* g_copyTex = nullptr;
+IDirect3DSurface9* g_copySurf = nullptr;
+IDirect3DStateBlock9* g_stateBlock = nullptr;
+UINT g_texW = 0;
+UINT g_texH = 0;
+D3DFORMAT g_texFmt = D3DFMT_UNKNOWN;
+
+void ReleaseTargets() {
+    if (g_copySurf) { g_copySurf->Release(); g_copySurf = nullptr; }
+    if (g_copyTex) { g_copyTex->Release(); g_copyTex = nullptr; }
+    g_texW = 0;
+    g_texH = 0;
+    g_texFmt = D3DFMT_UNKNOWN;
+}
+
+void ReleaseAll() {
+    ReleaseTargets();
+    if (g_stateBlock) { g_stateBlock->Release(); g_stateBlock = nullptr; }
+    if (g_ps) { g_ps->Release(); g_ps = nullptr; }
+    g_dev = nullptr;
+    g_loggedLive = false;
+}
+
+bool CompilePixelShader(IDirect3DDevice9* d) {
+    if (g_ps) return true;
+    if (g_compileFailed) return false;
+
+    HMODULE mod = GetModuleHandleA("d3dcompiler_47.dll");
+    if (!mod) mod = LoadLibraryA("d3dcompiler_47.dll");
+    if (!mod) mod = GetModuleHandleA("d3dcompiler_43.dll");
+    if (!mod) mod = LoadLibraryA("d3dcompiler_43.dll");
+    if (!mod) {
+        g_compileFailed = true;
+        Line("[SGSR] d3dcompiler_47/43.dll not available -> disabled");
+        return false;
+    }
+
+    auto compileFn = reinterpret_cast<D3DCompileFn>(GetProcAddress(mod, "D3DCompile"));
+    if (!compileFn) {
+        g_compileFailed = true;
+        Line("[SGSR] D3DCompile export missing -> disabled");
+        return false;
+    }
+
+    SgsrBlob* code = nullptr;
+    SgsrBlob* errs = nullptr;
+    const HRESULT hr = compileFn(
+        kSgsrPsSource, sizeof(kSgsrPsSource) - 1, "XarxesSGSR.hlsl",
+        nullptr, nullptr, "main", "ps_3_0",
+        (1u << 15) /* D3DCOMPILE_OPTIMIZATION_LEVEL3 */, 0,
+        &code, &errs);
+
+    if (FAILED(hr) || !code) {
+        g_compileFailed = true;
+        const char* msg = (errs && errs->GetBufferPointer())
+                              ? static_cast<const char*>(errs->GetBufferPointer())
+                              : "unknown";
+        Line("[SGSR] Shader compile failed (hr=0x%08lX): %.200s", static_cast<unsigned long>(hr), msg);
+        if (errs) errs->Release();
+        if (code) code->Release();
+        return false;
+    }
+
+    const HRESULT psHr = d->CreatePixelShader(static_cast<const DWORD*>(code->GetBufferPointer()), &g_ps);
+    code->Release();
+    if (errs) errs->Release();
+    if (FAILED(psHr) || !g_ps) {
+        g_compileFailed = true;
+        Line("[SGSR] CreatePixelShader failed (hr=0x%08lX) -> disabled", static_cast<unsigned long>(psHr));
+        return false;
+    }
+
+    return true;
+}
+
+bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT fmt) {
+    if (g_copyTex && g_copySurf && g_texW == w && g_texH == h && g_texFmt == fmt) return true;
+    ReleaseTargets();
+
+    HRESULT hr = d->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, fmt, D3DPOOL_DEFAULT, &g_copyTex, nullptr);
+    if (FAILED(hr) || !g_copyTex) {
+        g_backoffUntilMs = GetTickCount() + 2000u;
+        return false;
+    }
+    hr = g_copyTex->GetSurfaceLevel(0, &g_copySurf);
+    if (FAILED(hr) || !g_copySurf) {
+        ReleaseTargets();
+        g_backoffUntilMs = GetTickCount() + 2000u;
+        return false;
+    }
+    g_texW = w;
+    g_texH = h;
+    g_texFmt = fmt;
+    return true;
+}
+
+}  // namespace
+
+void InitSgsr() {
+    g_sgsrOn = Ini("SGSR", 0) != 0;
+    const float sh = IniFloat("SGSRSharpness", 0.50f);
+    const float et = IniFloat("SGSREdgeThreshold", 0.05f);
+    g_sharpness = (sh >= 0.0f && sh <= 2.0f) ? sh : 0.50f;
+    g_edgeThreshold = (et >= 0.0f && et <= 0.50f) ? et : 0.05f;
+    g_initialized = true;
+    Line("[SGSR] Init (on=%d sharpness=%.2f edge=%.3f)", g_sgsrOn ? 1 : 0, g_sharpness, g_edgeThreshold);
+}
+
+void ResetSgsr() {
+    ReleaseAll();
+}
+
+void ApplySgsrPass(void* devicePtr) {
+    if (!g_initialized || !g_sgsrOn || !devicePtr || g_fullProfilerOpen) return;
+    if (g_sharpness <= 0.001f) return;
+
+    const DWORD nowMs = GetTickCount();
+    if (g_backoffUntilMs != 0 && static_cast<LONG>(g_backoffUntilMs - nowMs) > 0) return;
+
+    auto* d = static_cast<IDirect3DDevice9*>(devicePtr);
+    if (d != g_dev) {
+        ReleaseAll();
+        g_dev = d;
+    }
+
+    if (!CompilePixelShader(d)) return;
+
+    IDirect3DSurface9* backBuf = nullptr;
+    if (FAILED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuf)) || !backBuf) return;
+
+    D3DSURFACE_DESC desc = {};
+    if (FAILED(backBuf->GetDesc(&desc)) || desc.Width < 64 || desc.Height < 64) {
+        backBuf->Release();
+        return;
+    }
+
+    if (!EnsureTargets(d, desc.Width, desc.Height, desc.Format)) {
+        backBuf->Release();
+        return;
+    }
+
+    if (!g_stateBlock) {
+        if (FAILED(d->CreateStateBlock(D3DSBT_ALL, &g_stateBlock)) || !g_stateBlock) {
+            backBuf->Release();
+            g_backoffUntilMs = nowMs + 2000u;
+            return;
+        }
+    }
+
+    if (FAILED(d->StretchRect(backBuf, nullptr, g_copySurf, nullptr, D3DTEXF_NONE))) {
+        backBuf->Release();
+        g_backoffUntilMs = nowMs + 500u;
+        return;
+    }
+
+    if (SUCCEEDED(g_stateBlock->Capture())) {
+        if (SUCCEEDED(d->BeginScene())) {
+            d->SetRenderTarget(0, backBuf);
+            d->SetPixelShader(g_ps);
+            d->SetTexture(0, g_copyTex);
+            d->SetFVF(kSgsrFvf);
+
+            d->SetRenderState(D3DRS_ZENABLE, FALSE);
+            d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+            d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+            d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+            d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+            d->SetRenderState(D3DRS_LIGHTING, FALSE);
+            d->SetRenderState(D3DRS_FOGENABLE, FALSE);
+            d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+            d->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+
+            d->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            d->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            d->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+            d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+            d->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+
+            const float invW = 1.0f / static_cast<float>(desc.Width);
+            const float invH = 1.0f / static_cast<float>(desc.Height);
+            const float c0[4] = {invW, invH, g_sharpness, g_edgeThreshold};
+            const float c1[4] = {0.5f * invW, 0.5f * invH, 0.0f, 0.0f};
+            d->SetPixelShaderConstantF(0, c0, 1);
+            d->SetPixelShaderConstantF(1, c1, 1);
+
+            const float x0 = -0.5f;
+            const float y0 = -0.5f;
+            const float x1 = static_cast<float>(desc.Width) - 0.5f;
+            const float y1 = static_cast<float>(desc.Height) - 0.5f;
+            const SgsrVertex quad[4] = {
+                {x0, y0, 0.0f, 1.0f, 0.0f, 0.0f},
+                {x1, y0, 0.0f, 1.0f, 1.0f, 0.0f},
+                {x0, y1, 0.0f, 1.0f, 0.0f, 1.0f},
+                {x1, y1, 0.0f, 1.0f, 1.0f, 1.0f},
+            };
+            d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(SgsrVertex));
+            d->EndScene();
+
+            if (!g_loggedLive) {
+                g_loggedLive = true;
+                Line("[SGSR] LIVE (%ux%u fmt=%u sharpness=%.2f edge=%.3f)",
+                     desc.Width, desc.Height, static_cast<unsigned>(desc.Format),
+                     g_sharpness, g_edgeThreshold);
+            }
+        }
+        g_stateBlock->Apply();
+    }
+
+    backBuf->Release();
+}
+
+}  // namespace ws

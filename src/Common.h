@@ -399,6 +399,12 @@ extern volatile LONG64 g_flCacheInvalidations;
 // --- FastShadows LE (FastShadowsLE.cpp) ---------------------------------------------------------------------------
 void InstallFastShadows();
 void UpdateFastShadows(int crowdTier, float fps);
+
+// --- SGSR single-pass D3D9 ps_3_0 (SgsrLE.cpp) ---
+void InitSgsr();
+void ResetSgsr();
+void ApplySgsrPass(void* devicePtr);
+extern bool g_sgsrOn;
 extern bool g_fastShadowsOn;
 extern volatile LONG g_fsTier;
 extern float g_fsCurDist;

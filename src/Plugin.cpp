@@ -238,6 +238,7 @@ void Install() {
     InstallHiZEngine();
     InstallFormListCache();
     InstallFastShadows();
+    InitSgsr();
     InstallNoWait();
     InstallFastLoad();
     InstallBSSpinLockFast();

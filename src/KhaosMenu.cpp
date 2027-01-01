@@ -1164,6 +1164,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
         UiLock lock;
         if (g_atlas) { g_atlas->Release(); g_atlas = nullptr; }
         if (g_cachedStateBlock) { g_cachedStateBlock->Release(); g_cachedStateBlock = nullptr; g_stateBlockDev = nullptr; }
+        ws::ResetSgsr();
         g_device = d;
     }
     if (drawnInKhaos == 0 && ws::g_fullProfilerOpen && d) {
@@ -1284,7 +1285,10 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* d, const RECT* src, co
         }
     } else if (drawnInKhaos == 0 && ws::g_hudEnabled && !(menuOpen && ws::g_fullProfilerOpen) && d &&
                (ws::g_hudAlwaysVisible || !menuOpen)) {
+        if (!menuOpen) ws::ApplySgsrPass(d);
         DrawPersistentHud(d, false);
+    } else if (drawnInKhaos == 0 && d && !menuOpen && !ws::g_fullProfilerOpen) {
+        ws::ApplySgsrPass(d);
     }
     return g_origPresent(d, src, dst, wnd, dirty);
 }
