@@ -17,6 +17,7 @@ uint32_t __fastcall RolloverUpdate(uintptr_t vm, uintptr_t /*edx*/, float ms) {
     QueryPerformanceCounter(&t1);
 
     NotifyMainThreadHeartbeat();
+    g_lastVmUpdateMs = GetTickCount();
     const int32_t msgWaiting = Read<int32_t>(vm + g_off.vmMsgCount);
     InterlockedExchange(&g_lastMsgWaiting, msgWaiting);
     if (!g_rolloverOn || msgWaiting <= 0) return result;

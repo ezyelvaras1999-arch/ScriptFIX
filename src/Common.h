@@ -296,6 +296,15 @@ uintptr_t ObjectForm(uintptr_t object);
 bool FastModeStopped();
 inline bool g_fastOn = false;
 inline volatile bool g_paused = false;
+inline volatile DWORD g_lastVmUpdateMs = 0;
+
+inline bool IsGameLikelyPaused(DWORD nowMs = 0) {
+    if (g_paused) return true;
+    const DWORD last = g_lastVmUpdateMs;
+    if (last == 0) return false;
+    const DWORD now = nowMs ? nowMs : GetTickCount();
+    return (now - last) >= 350u;
+}
 
 // --- Stats (Plugin.cpp) -------------------------------------------------------------------------------------------
 inline double g_msPerTick = 0;

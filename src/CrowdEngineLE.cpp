@@ -249,7 +249,35 @@ static PostCombatTrack g_pcTrack[kMaxTrackedPostCombat] = {};
 static constexpr uintptr_t kDefaultEvalPkgRva = 0x002BE790;
 static uintptr_t g_evalPkgRva = kDefaultEvalPkgRva;
 
-static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat, float ax, float ay, float az, DWORD nowMs) {
+static constexpr float kAutoUnfreezeMaxDist2 = 1200.0f * 1200.0f;
+// Verified directly in TESV.exe 1.9.32.0:
+//   Actor::GetEquippedWeapon(bool abLeftHand): RVA 0x002E0D20 (__thiscall, returns TESForm*)
+//   GetItemType(TESForm* item):                RVA 0x0004AB30 (__cdecl, returns 1..6 for melee weapons)
+static constexpr uintptr_t kRvaGetEquippedWeapon = 0x002E0D20;
+static constexpr uintptr_t kRvaGetItemType       = 0x0004AB30;
+
+static bool IsMeleeWeaponEquippedSafe(uintptr_t refr) {
+    __try {
+        using GetEquippedWeaponFn = const void*(__thiscall*)(void*, bool);
+        using GetItemTypeFn = int32_t(__cdecl*)(const void*);
+        auto getWeap = reinterpret_cast<GetEquippedWeaponFn>(g_exe + kRvaGetEquippedWeapon);
+        auto getType = reinterpret_cast<GetItemTypeFn>(g_exe + kRvaGetItemType);
+        const void* rightWeap = getWeap(reinterpret_cast<void*>(refr), false);
+        if (rightWeap) {
+            const int32_t t = getType(rightWeap);
+            if (t >= 1 && t <= 6) return true;
+        }
+        const void* leftWeap = getWeap(reinterpret_cast<void*>(refr), true);
+        if (leftWeap) {
+            const int32_t t = getType(leftWeap);
+            if (t >= 1 && t <= 6) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
+static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat, float dist2, float ax, float ay, float az, DWORD nowMs) {
     if (!g_autoUnfreezeNpc || handle == 0 || !refr) return;
     int slot = -1;
     int oldest = 0;
@@ -268,8 +296,20 @@ static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat,
     }
     if (slot < 0) slot = oldest;
     PostCombatTrack& t = g_pcTrack[slot];
+
+    // Only track and unfreeze actors currently in combat and near the player (close-quarters range).
+    // Never dispatch EvaluatePackage post-combat or to distant actors.
+    if (!inCombat || dist2 > kAutoUnfreezeMaxDist2) {
+        if (t.handle == handle) {
+            t.handle = 0;
+            t.wasInCombat = false;
+            t.flagged = false;
+            t.exitCombatMs = 0;
+        }
+        return;
+    }
+
     if (t.handle != handle) {
-        if (!inCombat) return;  // only start tracking actors we actually see in combat
         t.handle = handle;
         t.wasInCombat = true;
         t.flagged = false;
@@ -287,81 +327,30 @@ static void TrackActorPostCombat(uint32_t handle, uintptr_t refr, bool inCombat,
     if (move2 > 36.0f) {  // moved > 6 units
         t.x = ax; t.y = ay; t.z = az;
         t.lastMoveMs = nowMs;
-        if (!inCombat) {
-            // Actor moved freely after combat — no longer frozen!
-            t.handle = 0;
-            t.wasInCombat = false;
-            t.flagged = false;
-            return;
-        }
     }
 
-    if (inCombat) {
-        t.wasInCombat = true;
-        t.exitCombatMs = 0;
-        // Detect NPCs frozen mid-combat (stationary > 4.5s, 12s per-actor cooldown so ranged/blocking NPCs aren't spammed)
-        const DWORD stuckMs = nowMs - t.lastMoveMs;
-        if (stuckMs >= 4500u && (t.lastResetMs == 0 || (nowMs - t.lastResetMs) >= 12000u)) {
-            const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
-            const uint16_t procOff = g_off.process ? g_off.process : 0x88;
-            const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
-            const uintptr_t proc = *reinterpret_cast<const uintptr_t*>(refr + procOff);
-            const uint32_t formId = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
-            const uint32_t actorState = *reinterpret_cast<const uint32_t*>(refr + 0x68);
-            if (proc != 0 && cc != 0 && g_evalPkgRva != 0) {
-                t.lastResetMs = nowMs;
-                const LONG64 cnt = InterlockedIncrement64(&g_unfrozenNpcCount);
-                __try {
-                    using EvalPkgFn = void(__thiscall*)(void*, bool, bool);
-                    auto evalFn = reinterpret_cast<EvalPkgFn>(g_exe + g_evalPkgRva);
-                    evalFn(reinterpret_cast<void*>(refr), false, false);
-                } __except (EXCEPTION_EXECUTE_HANDLER) {}
-                Line("[AutoUnfreeze] Dispatched EvaluatePackage to IN-COMBAT stuck NPC form=%08X h=%08X cc=%08X state=%08X stuckMs=%lu (total=%lld)",
-                     formId, handle, static_cast<uint32_t>(cc), actorState,
-                     static_cast<unsigned long>(stuckMs), cnt);
-            }
-        }
-        return;
-    }
-
-    // Transition: just left combat
-    if (t.wasInCombat && t.exitCombatMs == 0) {
-        t.exitCombatMs = nowMs;
-        t.lastMoveMs = nowMs;
-        t.x = ax; t.y = ay; t.z = az;
-        return;
-    }
-
-    // Expire tracking after 45s out of combat
-    if (t.exitCombatMs != 0 && (nowMs - t.exitCombatMs) > 45000u) {
-        t.handle = 0;
-        return;
-    }
-
-    // Stationary for >= 3500ms after leaving combat -> check if stuck
-    if (!t.flagged && t.exitCombatMs != 0 && (nowMs - t.lastMoveMs) >= 3500u) {
+    t.wasInCombat = true;
+    t.exitCombatMs = 0;
+    // Detect nearby NPCs frozen mid-combat (stationary > 4.5s, 12s per-actor cooldown)
+    const DWORD stuckMs = nowMs - t.lastMoveMs;
+    if (stuckMs >= 4500u && (t.lastResetMs == 0 || (nowMs - t.lastResetMs) >= 12000u)) {
         const uint16_t combatOff = g_off.combat ? g_off.combat : 0xD8;
         const uint16_t procOff = g_off.process ? g_off.process : 0x88;
         const uintptr_t cc = *reinterpret_cast<const uintptr_t*>(refr + combatOff);
         const uintptr_t proc = *reinterpret_cast<const uintptr_t*>(refr + procOff);
         const uint32_t formId = *reinterpret_cast<const uint32_t*>(refr + 0x0C);
         const uint32_t actorState = *reinterpret_cast<const uint32_t*>(refr + 0x68);
-        // Only act/log if actor still has a live process and isn't obviously dead (dead bit in ActorState is high bits; we skip if proc==0)
-        if (proc != 0 && cc != 0) {
-            t.flagged = true;
+        if (proc != 0 && cc != 0 && g_evalPkgRva != 0 && IsMeleeWeaponEquippedSafe(refr)) {
+            t.lastResetMs = nowMs;
             const LONG64 cnt = InterlockedIncrement64(&g_unfrozenNpcCount);
-            if (g_evalPkgRva != 0) {
+            __try {
                 using EvalPkgFn = void(__thiscall*)(void*, bool, bool);
                 auto evalFn = reinterpret_cast<EvalPkgFn>(g_exe + g_evalPkgRva);
                 evalFn(reinterpret_cast<void*>(refr), false, false);
-                Line("[AutoUnfreeze] Dispatched EvaluatePackage to stuck NPC form=%08X h=%08X cc=%08X state=%08X stuckMs=%lu (total=%lld)",
-                     formId, handle, static_cast<uint32_t>(cc), actorState,
-                     static_cast<unsigned long>(nowMs - t.lastMoveMs), cnt);
-            } else {
-                Line("[AutoUnfreeze] Detected post-combat stuck NPC form=%08X h=%08X cc=%08X proc=%08X state=%08X stuckMs=%lu (set EvaluatePackageRVA in INI to auto-reset)",
-                     formId, handle, static_cast<uint32_t>(cc), static_cast<uint32_t>(proc), actorState,
-                     static_cast<unsigned long>(nowMs - t.lastMoveMs), cnt);
-            }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            Line("[AutoUnfreeze] Dispatched EvaluatePackage to NEAR IN-COMBAT stuck NPC form=%08X h=%08X cc=%08X state=%08X dist=%.0f stuckMs=%lu (total=%lld)",
+                 formId, handle, static_cast<uint32_t>(cc), actorState,
+                 std::sqrt(dist2), static_cast<unsigned long>(stuckMs), cnt);
         }
     }
 }
@@ -493,7 +482,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
                                 if (cc != 0) inCombat = true;
                             }
                             if (inCombat) ++outCombat;
-                            TrackActorPostCombat(h, refr, inCombat, ax, ay, az, GetTickCount());
+                            TrackActorPostCombat(h, refr, inCombat, d2, ax, ay, az, GetTickCount());
                             HiZTestSphereWorld(px, py, pz, ax, ay, az, 90.0f);
                         }
                     }
@@ -543,7 +532,8 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
 
     if (g_crowdEngineOn) {
         const DWORD nowMs = GetTickCount();
-        if (g_lastActorScanMs == 0 || (nowMs - g_lastActorScanMs) >= 250u) {
+        const bool paused = IsGameLikelyPaused(nowMs);
+        if (!paused && (g_lastActorScanMs == 0 || (nowMs - g_lastActorScanMs) >= 250u)) {
             g_lastActorScanMs = nowMs;
             uint32_t nearA = 0, combatA = 0, totalA = 0;
             ScanNearbyActorsSafe(reinterpret_cast<uintptr_t>(self), nearA, combatA, totalA);
@@ -599,7 +589,7 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
         UpdateFaceLimit(optTier);
         UpdateFarPhysics(optTier >= 1);
         UpdateAIBudget(optTier);
-        UpdateFastShadows(static_cast<int>(g_crowdTier), g_crowdFps);
+        if (!paused) UpdateFastShadows(static_cast<int>(g_crowdTier), g_crowdFps);
         FlushIniIfDirty(false);
     }
 
@@ -618,8 +608,8 @@ float g_avgDelta = 0.0f;
 bool g_twoSteps = false;
 
 void __cdecl HookSetStepTime(float delta, int complex, int arg3) {
-    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || complex != 0 || (!g_crowdAlwaysOptimize && g_crowdTier == 0) ||
-        !(delta > 0.0f) || !std::isfinite(delta)) {
+    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || complex != 0 || IsGameLikelyPaused() ||
+        (!g_crowdAlwaysOptimize && g_crowdTier == 0) || !(delta > 0.0f) || !std::isfinite(delta)) {
         g_avgDelta = 0.0f;
         g_twoSteps = false;
         g_origSetStepTime(delta, complex, arg3);

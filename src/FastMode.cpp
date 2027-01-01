@@ -183,16 +183,26 @@ int UpdateBeside() {
     return Read<int32_t>(g_vm + g_off.vmState) != 0 || ThisCall<bool>(Virtual(freeze, kPtrSize), freeze) ? 1 : 2;
 }
 
+volatile DWORD g_overlapBackoffUntilMs = 0;
+
 bool Decide(uintptr_t fn, uintptr_t stack, uintptr_t ebp) {
     const Row& row = RowOf(fn);
     if (row.kind == kPureKind || row.kind == kOther) return true;
     if (g_stopped || g_paused) return false;
+    const DWORD nowMs = GetTickCount();
+    if (IsGameLikelyPaused(nowMs)) return false;
     if (!g_inSection || (HasAddr(aTaskInline) && !Read<uint8_t>(Addr(aTaskInline)))) return false;
+    const DWORD backoffUntil = g_overlapBackoffUntilMs;
+    if (backoffUntil != 0 && static_cast<LONG>(backoffUntil - nowMs) > 0) {
+        InterlockedIncrement64(&g_overlap);
+        return false;
+    }
     if (const int beside = UpdateBeside()) {
         if (beside == 1) {
             InterlockedIncrement64(&g_frozen);
         } else {
-            // Queue safely on the VM thread instead of permanently killing FastMode during load/update overlap.
+            // Queue safely on the VM thread and briefly back off (2ms) to avoid hammering VM freeze checks during bursts.
+            g_overlapBackoffUntilMs = nowMs + 2u;
             const LONG64 n = InterlockedIncrement64(&g_overlap);
             if (n <= 3) Line("FastMode: transient VM overlap #%lld queued safely on VM thread", n);
         }

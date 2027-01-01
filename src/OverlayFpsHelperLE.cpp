@@ -354,6 +354,7 @@ void ResetOverlayFpsHelper() {
 
 void OverlayFpsHelperTick(DWORD nowMs) {
     if (!g_initialized || !g_overlayHelperOn || !g_nioverridePresent || !g_cacheCsInit) return;
+    if (IsGameLikelyPaused(nowMs)) return;
     if ((nowMs - g_lastScanMs) < g_intervalMs) return;
 
     // Non-blocking re-entrancy guard: HookProcessListsUpdate can run on AILinearTaskThread.
