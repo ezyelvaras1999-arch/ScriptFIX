@@ -89,6 +89,7 @@ char g_iniModName[80] = {};
 int g_iniScroll = 0;
 bool g_iniSavedFlash = false;
 bool g_iniNotFound = false;
+void DrawScrollbar(float x, float y, float h, int count, int maxRows, int scrollPos);
 void RenderIniModal(int screenW, int screenH);
 
 // Live telemetry sampled every 250 ms
