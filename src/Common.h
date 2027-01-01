@@ -625,4 +625,33 @@ extern bool g_animEventGuardOn;
 extern bool g_animEventGuardInstalled;
 extern volatile LONG g_animEventCaught;
 
+
+// --- Sequential Gameplay Activation Pipeline (Plugin.cpp) -----------------------------------------------------------
+// Separates startup/load-time optimizations from gameplay-time features so gameplay modules
+// activate sequentially AFTER save load stabilizes and the player starts moving.
+enum GameplayStage : int {
+    kStageNone          = 0,
+    kStageFastShadows   = 1,
+    kStageLightDetail   = 2,
+    kStageCrowdOpt      = 3,
+    kStageOverlayHelper = 4,
+    kStageFastTextures  = 5,
+    kStageSgsr          = 6,
+    kStageStutter       = 7,
+    kStageAll           = 7
+};
+
+void ResetGameplayActivationSequence(const char* reason);
+void MarkPostLoadForGameplaySequence();
+void TickGameplayActivationSequence();
+bool IsGameplayStageActive(GameplayStage stage);
+void InstallCellNullDataGuard();
+
+extern bool g_deferredGameplayActivation;
+extern uint32_t g_deferredStableMs;
+extern uint32_t g_deferredStepMs;
+extern volatile LONG g_gameplayStage;
+extern bool g_cellNullGuardInstalled;
+extern volatile LONG g_cellNullGuardHits;
+
 }  // namespace ws

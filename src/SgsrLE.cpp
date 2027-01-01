@@ -195,7 +195,7 @@ void ResetSgsr() {
 }
 
 void ApplySgsrPass(void* devicePtr) {
-    if (!g_initialized || !g_sgsrOn || !devicePtr || g_fullProfilerOpen) return;
+    if (!g_initialized || !g_sgsrOn || !IsGameplayStageActive(kStageSgsr) || !devicePtr || g_fullProfilerOpen) return;
     if (g_sharpness <= 0.001f) return;
 
     const DWORD nowMs = GetTickCount();

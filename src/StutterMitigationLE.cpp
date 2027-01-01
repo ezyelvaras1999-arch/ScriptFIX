@@ -17,7 +17,7 @@ namespace ws {
 bool g_fastFabsOn = true;
 bool g_skipInexactOn = true;
 bool g_paceLodBuildOn = true;
-bool g_pacedCellUnloadOn = true;
+bool g_pacedCellUnloadOn = false;
 bool g_stutterEngineTweaksOn = true;
 
 volatile LONG g_smFastFabsPatched = 0;
@@ -246,7 +246,7 @@ int __cdecl LodBuildGate(void* self) {
     }
 
     const bool inDirty = (InterlockedCompareExchange(&g_inDirtyLodUpdate, 0, 0) != 0);
-    if (g_paceLodBuildOn && inDirty && g_lodBudgetUsedMs >= g_lodBuildBudgetMs) {
+    if (g_paceLodBuildOn && IsGameplayStageActive(kStageStutter) && inDirty && g_lodBudgetUsedMs >= g_lodBuildBudgetMs) {
         g_dirtyCallDeferred = 1;
         InterlockedIncrement(&g_smLodDeferred);
         return 0;
@@ -310,7 +310,7 @@ int QueueDepth() {
 
 void QueueCellForUnload(void* mgr, void* cell) {
     if (!cell || !g_origReleaseCell) return;
-    if (!g_pacedCellUnloadOn || !g_queue || !g_qLockInit) {
+    if (!g_pacedCellUnloadOn || !IsGameplayStageActive(kStageStutter) || !g_queue || !g_qLockInit) {
         g_origReleaseCell(mgr, cell);
         return;
     }
@@ -490,15 +490,15 @@ void InstallStutterMitigation() {
     g_fastFabsOn = Ini("FastFabs", 1) != 0;
     g_skipInexactOn = Ini("SkipInexact", 1) != 0;
     g_paceLodBuildOn = Ini("PaceLodBuild", 1) != 0;
-    g_pacedCellUnloadOn = Ini("PacedCellUnload", 1) != 0;
+    g_pacedCellUnloadOn = Ini("PacedCellUnload", 0) != 0;
     g_stutterEngineTweaksOn = Ini("StutterEngineTweaks", 1) != 0;
     g_lodBuildBudgetMs = IniFloat("LodBuildBudgetMs", 2.0f);
     if (g_lodBuildBudgetMs < 0.2f || g_lodBuildBudgetMs > 20.0f) g_lodBuildBudgetMs = 2.0f;
     g_unloadBudgetMs = IniFloat("CellUnloadBudgetMs", 2.5f);
     if (g_unloadBudgetMs < 0.2f || g_unloadBudgetMs > 20.0f) g_unloadBudgetMs = 2.5f;
 
-    g_asmFastFabsOn = g_fastFabsOn ? 1 : 0;
-    g_asmSkipInexactOn = g_skipInexactOn ? 1 : 0;
+    g_asmFastFabsOn = (g_fastFabsOn && IsGameplayStageActive(kStageStutter)) ? 1 : 0;
+    g_asmSkipInexactOn = (g_skipInexactOn && IsGameplayStageActive(kStageStutter)) ? 1 : 0;
 
     // 1. FastFabs
     if (g_fastFabsOn) {
@@ -544,7 +544,10 @@ void InstallStutterMitigation() {
 
 void OnStutterFrameTick() {
     InterlockedIncrement(&g_presentFrameSeq);
-    if (g_smPacedUnloadPatched) {
+    const bool stageReady = IsGameplayStageActive(kStageStutter);
+    g_asmFastFabsOn = (g_fastFabsOn && stageReady) ? 1 : 0;
+    g_asmSkipInexactOn = (g_skipInexactOn && stageReady) ? 1 : 0;
+    if (g_smPacedUnloadPatched && stageReady) {
         DrainUnloadQueue(false);
     }
 }

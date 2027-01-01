@@ -130,7 +130,7 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
 
     // Path A: D3DPOOL_DEFAULT, Usage=0, compressed DXT >= MinEdge (4K/8K/2K/1K)
     // Shrink BEFORE creating the GPU texture, then feed shifted mips inside HookUpdateTexture!
-    if (g_fastTexturesOn && dev == g_ftDevice && !isRtOrDs && Usage == 0 &&
+    if (g_fastTexturesOn && IsGameplayStageActive(kStageFastTextures) && dev == g_ftDevice && !isRtOrDs && Usage == 0 &&
         Pool == D3DPOOL_DEFAULT && IsCompressedDxt(Format) &&
         g_fastTexturesMipSkip > 0 && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) &&
         (Levels == 0u || Levels >= 5u) && ppTexture) {
@@ -175,7 +175,7 @@ HRESULT STDMETHODCALLTYPE HookCreateTexture(
     }
 
     // Path B: D3DPOOL_MANAGED compressed DXT >= MinEdge via official SetLOD()
-    if (!isRtOrDs && Pool == D3DPOOL_MANAGED && IsCompressedDxt(Format) &&
+    if (IsGameplayStageActive(kStageFastTextures) && !isRtOrDs && Pool == D3DPOOL_MANAGED && IsCompressedDxt(Format) &&
         g_fastTexturesMipSkip > 0 && maxEdge >= static_cast<UINT>(g_fastTexturesMinEdge) &&
         ppTexture && *ppTexture) {
         const UINT realLevels = (*ppTexture)->GetLevelCount();

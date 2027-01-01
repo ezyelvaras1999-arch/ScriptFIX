@@ -625,15 +625,22 @@ void __fastcall HookProcessListsUpdate(void* self, void* /*edx*/) {
 
         // FPS-first decoupling: keep MED baseline optimizations always active when CrowdAlwaysOptimize=1
         // (even in cities with no combat or low nearby count), escalating to MASS in heavy fights.
-        const int optTier = g_crowdAlwaysOptimize ? 2 : static_cast<int>(g_crowdTier);
-        UpdateFaceLimit(optTier);
-        UpdateFarPhysics(optTier >= 1);
-        UpdateAIBudget(optTier);
-        if (!paused) UpdateFastShadows(static_cast<int>(g_crowdTier), g_crowdFps);
+        if (IsGameplayStageActive(kStageCrowdOpt)) {
+            const int optTier = g_crowdAlwaysOptimize ? 2 : static_cast<int>(g_crowdTier);
+            UpdateFaceLimit(optTier);
+            UpdateFarPhysics(optTier >= 1);
+            UpdateAIBudget(optTier);
+        }
+        if (!paused && IsGameplayStageActive(kStageFastShadows)) {
+            UpdateFastShadows(static_cast<int>(g_crowdTier), g_crowdFps);
+        }
         FlushIniIfDirty(false);
     }
 
-    OverlayFpsHelperTick(GetTickCount());
+    TickGameplayActivationSequence();
+    if (IsGameplayStageActive(kStageOverlayHelper)) {
+        OverlayFpsHelperTick(GetTickCount());
+    }
     DrainDeferredSpellEvents();
 
     if (g_origProcessListsUpdate) {
@@ -648,7 +655,7 @@ float g_avgDelta = 0.0f;
 bool g_twoSteps = false;
 
 void __cdecl HookSetStepTime(float delta, int complex, int arg3) {
-    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || complex != 0 || IsGameLikelyPaused() ||
+    if (!g_crowdEngineOn || !g_crowdPhysicsPaceOn || !IsGameplayStageActive(kStageCrowdOpt) || complex != 0 || IsGameLikelyPaused() ||
         (!g_crowdAlwaysOptimize && g_crowdTier == 0) || !(delta > 0.0f) || !std::isfinite(delta)) {
         g_avgDelta = 0.0f;
         g_twoSteps = false;

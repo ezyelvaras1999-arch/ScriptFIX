@@ -87,7 +87,7 @@ inline bool IsDeadLight(uintptr_t niLight) {
 }
 
 void __fastcall HookLightUpdateLOD(uintptr_t bsLight, uintptr_t /*edx*/, uintptr_t culler) {
-    if (!g_lightDetailOn || !bsLight) {
+    if (!g_lightDetailOn || !IsGameplayStageActive(kStageLightDetail) || !bsLight) {
         g_origLightUpdateLOD(bsLight, 0, culler);
         return;
     }

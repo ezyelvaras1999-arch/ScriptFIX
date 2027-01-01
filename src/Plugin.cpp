@@ -10,11 +10,179 @@
 #pragma comment(lib, "ole32.lib")
 
 namespace ws {
+// --- Sequential Gameplay Activation Pipeline globals ---
+bool g_deferredGameplayActivation = true;
+uint32_t g_deferredStableMs = 1500u;
+uint32_t g_deferredStepMs = 1000u;
+volatile LONG g_gameplayStage = kStageNone;
+bool g_cellNullGuardInstalled = false;
+volatile LONG g_cellNullGuardHits = 0;
+
 namespace {
 HANDLE g_log = INVALID_HANDLE_VALUE;
 HINSTANCE g_self = nullptr;
 bool g_dataLoaded = false, g_installed = false;
+
+volatile LONG g_seqPostLoad = 0;
+volatile DWORD g_seqPostLoadMs = 0;
+volatile LONG g_seqMovingStarted = 0;
+volatile DWORD g_seqLastStepMs = 0;
+volatile LONG g_seqWaitLogged = 0;
+
+constexpr const char* kStageNames[] = {
+    "None",
+    "FastShadows",
+    "LightDetailDeadLights",
+    "CrowdOptimizations",
+    "OverlayFpsHelper",
+    "FastTextures",
+    "SGSR",
+    "StutterMitigation",
+};
+
+// Defense-in-depth NULL guard for TESV.exe+0x000C99EB (TESObjectCELL+0x88 == NULL during PostLoadGame).
+// Exact instruction bytes verified from Mnemosyne crash dumps:
+//   0x004C99E4: 8B 83 88 00 00 00   mov eax, [ebx+0x88]
+//   0x004C99EA: 55                  push ebp
+//   0x004C99EB: 8B A8 A4 00 00 00   mov ebp, [eax+0xA4]   <-- NULL deref when eax == 0
+//   0x004C99F1: 57                  push edi
+//   0x004C99F2: 33 FF               xor edi, edi
+//   0x004C99F4: 85 ED               test ebp, ebp
+//   0x004C99F6: 76 64               jbe 0x004C9A5C
+void* g_cellNullResume = nullptr;
+void* g_cellNullSkip = nullptr;
+
+__declspec(naked) void Detour_CellNullDataGuard() {
+    __asm {
+        mov eax, dword ptr [ebx + 0x88]
+        test eax, eax
+        jnz ok_path
+        lock inc dword ptr [g_cellNullGuardHits]
+        push ebp
+        push edi
+        xor edi, edi
+        jmp dword ptr [g_cellNullSkip]
+    ok_path:
+        push ebp
+        mov ebp, dword ptr [eax + 0xA4]
+        jmp dword ptr [g_cellNullResume]
+    }
+}
 }  // namespace
+
+void ResetGameplayActivationSequence(const char* reason) {
+    InterlockedExchange(&g_seqPostLoad, 0);
+    InterlockedExchange(&g_seqMovingStarted, 0);
+    InterlockedExchange(&g_seqWaitLogged, 0);
+    g_seqPostLoadMs = 0;
+    g_seqLastStepMs = 0;
+    if (g_deferredGameplayActivation) {
+        InterlockedExchange(&g_gameplayStage, kStageNone);
+        Line("[BootSeq] Reset to Stage 0/%d (%s)", static_cast<int>(kStageAll), reason ? reason : "reset");
+    } else {
+        InterlockedExchange(&g_gameplayStage, kStageAll);
+    }
+}
+
+void MarkPostLoadForGameplaySequence() {
+    if (!g_deferredGameplayActivation) {
+        InterlockedExchange(&g_gameplayStage, kStageAll);
+        return;
+    }
+    const DWORD now = GetTickCount();
+    g_seqPostLoadMs = now;
+    g_seqLastStepMs = now;
+    InterlockedExchange(&g_seqMovingStarted, 0);
+    InterlockedExchange(&g_seqWaitLogged, 0);
+    InterlockedExchange(&g_seqPostLoad, 1);
+    Line("[BootSeq] Save loaded — waiting %ums stability + player movement",
+         static_cast<unsigned>(g_deferredStableMs));
+}
+
+void TickGameplayActivationSequence() {
+    if (!g_deferredGameplayActivation) {
+        if (InterlockedCompareExchange(&g_gameplayStage, 0, 0) < kStageAll)
+            InterlockedExchange(&g_gameplayStage, kStageAll);
+        return;
+    }
+    const LONG curStage = InterlockedCompareExchange(&g_gameplayStage, 0, 0);
+    if (curStage >= kStageAll) return;
+    if (!InterlockedCompareExchange(&g_seqPostLoad, 0, 0)) return;
+
+    const DWORD now = GetTickCount();
+    if (IsGameLikelyPaused(now)) return;
+    if (static_cast<DWORD>(now - g_seqPostLoadMs) < g_deferredStableMs) return;
+
+    if (!InterlockedCompareExchange(&g_seqMovingStarted, 0, 0)) {
+        const float spd = g_crowdPlayerSpeed;
+        if (spd >= 20.0f) {
+            InterlockedExchange(&g_seqMovingStarted, 1);
+            g_seqLastStepMs = now;
+            Line("[BootSeq] Player moving (speed=%.1f) — starting sequential activation (step=%ums)",
+                 spd, static_cast<unsigned>(g_deferredStepMs));
+        } else {
+            if (InterlockedExchange(&g_seqWaitLogged, 1) == 0) {
+                Line("[BootSeq] Save stable — waiting for player movement before enabling gameplay features");
+            }
+            return;
+        }
+    }
+
+    if (static_cast<DWORD>(now - g_seqLastStepMs) < g_deferredStepMs) return;
+    const LONG next = curStage + 1;
+    if (InterlockedCompareExchange(&g_gameplayStage, next, curStage) == curStage) {
+        g_seqLastStepMs = now;
+        const char* name = (next >= 1 && next <= kStageAll) ? kStageNames[next] : "?";
+        Line("[BootSeq] Stage %ld/%d: %s ENABLED", next, static_cast<int>(kStageAll), name);
+        if (next == kStageAll) {
+            Line("[BootSeq] ALL gameplay stages LIVE");
+        }
+    }
+}
+
+bool IsGameplayStageActive(GameplayStage stage) {
+    if (!g_deferredGameplayActivation) return true;
+    return InterlockedCompareExchange(&g_gameplayStage, 0, 0) >= static_cast<LONG>(stage);
+}
+
+void InstallCellNullDataGuard() {
+    if (Ini("CellNullDataGuard", 1) == 0) {
+        Line("[CellNullGuard] disabled in INI");
+        return;
+    }
+    constexpr uintptr_t kRvaGuard = 0x000C99E4;
+    constexpr uintptr_t kRvaResume = 0x000C99F1;
+    constexpr uintptr_t kRvaSkip = 0x000C9A5C;
+    static const uint8_t kExpected[] = {
+        0x8B, 0x83, 0x88, 0x00, 0x00, 0x00,  // mov eax, [ebx+0x88]
+        0x55,                                // push ebp
+        0x8B, 0xA8, 0xA4, 0x00, 0x00, 0x00,  // mov ebp, [eax+0xA4]
+        0x57,                                // push edi
+        0x33, 0xFF,                          // xor edi, edi
+        0x85, 0xED,                          // test ebp, ebp
+        0x76, 0x64                           // jbe 0x004C9A5C
+    };
+    const uintptr_t site = g_exe + kRvaGuard;
+    if (site < g_exe + 0x1000 || site + sizeof(kExpected) >= g_imageEnd) return;
+    if (std::memcmp(reinterpret_cast<const void*>(site), kExpected, sizeof(kExpected)) != 0) {
+        Line("[CellNullGuard] bytes mismatch at RVA=0x%08X, skipped", static_cast<uint32_t>(kRvaGuard));
+        return;
+    }
+    g_cellNullResume = reinterpret_cast<void*>(g_exe + kRvaResume);
+    g_cellNullSkip = reinterpret_cast<void*>(g_exe + kRvaSkip);
+
+    uint8_t patch[13];
+    std::memset(patch, 0x90, sizeof(patch));
+    patch[0] = 0xE9;
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Detour_CellNullDataGuard) - (site + 5));
+    std::memcpy(patch + 1, &rel, 4);
+
+    if (Write(site, patch, sizeof(patch))) {
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(site), sizeof(patch));
+        g_cellNullGuardInstalled = true;
+        Line("[CellNullGuard] LIVE at RVA=0x%08X (guards TESObjectCELL+0x88 NULL deref)", static_cast<uint32_t>(kRvaGuard));
+    }
+}
 
 void Line(const char* fmt, ...) {
     char buf[1024];
@@ -71,6 +239,15 @@ void LoadHudIni() {
     int lang = static_cast<int>(Ini("Language", 0));
     if (lang < 0 || lang > 2) lang = 0;
     g_language = lang;
+    g_deferredGameplayActivation = Ini("DeferredGameplayActivation", 1) != 0;
+    UINT stableMs = Ini("DeferredStableMs", 1500);
+    if (stableMs > 15000u) stableMs = 15000u;
+    g_deferredStableMs = stableMs;
+    UINT stepMs = Ini("DeferredStepMs", 1000);
+    if (stepMs < 100u) stepMs = 100u;
+    if (stepMs > 10000u) stepMs = 10000u;
+    g_deferredStepMs = stepMs;
+    if (!g_deferredGameplayActivation) InterlockedExchange(&g_gameplayStage, kStageAll);
 }
 
 void SaveIniSettings() {
@@ -209,6 +386,7 @@ DWORD WINAPI CountsLoop(void*) {
                  g_smSkipInexactCount, g_smLodDeferred, g_smLodRequeues,
                  g_smUnloadQueued, g_smUnloadDrained, g_smUnloadPeak);
         }
+        Line("bootSeq stage=%ld/%d cellGuard=%ld", g_gameplayStage, static_cast<int>(kStageAll), g_cellNullGuardHits);
     }
 }
 
@@ -281,11 +459,12 @@ void __cdecl OnMessage(Message* msg) {
         LogHavokSigCacheStats();
         InitOverlayFpsHelper();
     }
-    if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); ResetOverlayFpsHelper(); FlushPacedCellUnload("load/new"); }  // kPreLoadGame, kNewGame
+    if (msg->type == 2 || msg->type == 7) { ClearLongStringPool(); ClearFormListCache(); ClearShaderLookupCache(); ResetOverlayFpsHelper(); FlushPacedCellUnload("load/new"); ResetGameplayActivationSequence(msg->type == 7 ? "new game" : "pre-load"); }  // kPreLoadGame, kNewGame
     if (msg->type == 3 || msg->type == 7) {                       // kPostLoadGame, kNewGame
         if (HasAddr(aLookupForm)) g_player = Call<uintptr_t>(Addr(aLookupForm), 0x14u);
         CheckWatchedSites();
         LogActiveEffectCompareStats();
+        MarkPostLoadForGameplaySequence();
     }
     if (msg->type == 0) BootCacheRefreshHooks();                // kPostLoad
     if (msg->type == 1) { BootCacheRefreshHooks(); FastModeAtPostPostLoad(); }  // kPostPostLoad
@@ -384,6 +563,7 @@ __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
     InstallActiveEffectCompareFast();
     InstallHavokSigCache();
     InstallIdleDtorNullFix();
+    InstallCellNullDataGuard();
     InstallTorchLightNullFix();
     InstallSlowMotionLoadFix();
     InstallCellOffsetFast();
