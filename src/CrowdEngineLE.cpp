@@ -383,6 +383,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
     bool hitExcept = false;
     static float s_prevPx = 0.0f, s_prevPy = 0.0f, s_prevPz = 0.0f;
     static uintptr_t s_prevCell = 0;
+    static bool s_prevInterior = false;
     static DWORD s_prevPosMs = 0;
 
     __try {
@@ -425,17 +426,22 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         const uintptr_t playerCell = *reinterpret_cast<const uintptr_t*>(player + 0x40);
         const bool playerInterior = playerCell && ((*reinterpret_cast<const uint8_t*>(playerCell + 0x2C)) & 0x01u) != 0;
 
-        // Velocity-Aware Throttling: compute smoothed player speed (units/sec) ignoring cell teleports/fast travel.
+        // Real character speed (units/sec): exterior-to-exterior cell borders are continuous world coords!
+        // Only reset on interior<->exterior transitions or genuine teleports/fast travel.
         const DWORD velNowMs = GetTickCount();
-        if (s_prevPosMs != 0 && s_prevCell == playerCell) {
+        const bool sameSpace = (s_prevPosMs != 0) &&
+                               (s_prevCell == playerCell || (!playerInterior && !s_prevInterior));
+        if (sameSpace) {
             const DWORD dtMs = velNowMs - s_prevPosMs;
-            if (dtMs >= 150u && dtMs <= 2000u) {
+            if (dtMs >= 100u && dtMs <= 2500u) {
                 const float vdx = px - s_prevPx, vdy = py - s_prevPy, vdz = pz - s_prevPz;
                 const float dist = std::sqrt(vdx * vdx + vdy * vdy + vdz * vdz);
-                if (dist < 4000.0f) {
+                // Ignore genuine fast-travel/teleport jumps (> 8000 units per tick)
+                if (dist < 8000.0f) {
                     const float instSpeed = dist * (1000.0f / static_cast<float>(dtMs));
                     const float prevSpd = g_crowdPlayerSpeed;
-                    g_crowdPlayerSpeed = (prevSpd > 1.0f) ? (prevSpd + 0.30f * (instSpeed - prevSpd)) : instSpeed;
+                    const float alpha = (instSpeed > prevSpd) ? 0.50f : 0.25f;  // fast attack, smooth decay
+                    g_crowdPlayerSpeed = (prevSpd > 1.0f) ? (prevSpd + alpha * (instSpeed - prevSpd)) : instSpeed;
                 }
             }
         } else {
@@ -443,6 +449,7 @@ void ScanNearbyActorsSafe(uintptr_t pl, uint32_t& outNear, uint32_t& outCombat, 
         }
         s_prevPx = px; s_prevPy = py; s_prevPz = pz;
         s_prevCell = playerCell;
+        s_prevInterior = playerInterior;
         s_prevPosMs = velNowMs;
 
         // Track already-seen actors across lists so nobody is double-counted

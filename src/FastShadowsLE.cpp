@@ -1,6 +1,7 @@
-// FastShadowsLE.cpp — Adaptive shadow scaling & sun-shadow cadence for Skyrim LE (1.9.32.0, D3D9).
-// Inspired by Faster Shadows (CascadeCadence hysteresis model): scales verified TESV.exe shadow
-// settings dynamically with CrowdEngine tier + live FPS, restoring user defaults smoothly on recovery.
+// FastShadowsLE.cpp — Adaptive shadows, lights & view-distance scaling for Skyrim LE (1.9.32.0, D3D9).
+// Dynamically adjusts verified TESV.exe runtime settings across 4 tiers (NORMAL/MED/HIGH/EXTREME)
+// based on real character speed, active combat count, crowd density, live FPS, and RAM pressure.
+// Restores user defaults smoothly once pressure clears.
 #include "Common.h"
 #include <cmath>
 #include <cstring>
@@ -27,18 +28,25 @@ struct TesvSetting {
     const char* name;
 };
 
-// Verified TESV.exe 1.9.32.0 .data Setting RVAs (all verified against exact :Display name pointers).
+using SettingGetFn = bool(__thiscall*)(void* coll, const char* name, TesvSetting** out);
+
+// Verified TESV.exe 1.9.32.0 runtime setting collections & lookup (same as StutterMitigationLE.cpp)
+constexpr uintptr_t kRvaIniCollection = 0x01797F14;  // VA 0x01B97F14
+constexpr uintptr_t kRvaIniPrefColl   = 0x0178FAF8;  // VA 0x01B8FAF8
+constexpr uintptr_t kRvaSettingGetInt = 0x001263E0;  // VA 0x005263E0
+
+// Verified TESV.exe 1.9.32.0 .data Setting RVAs (all verified against exact name pointers).
 constexpr uintptr_t kRvaShadowDist       = 0x00ED06F8;  // fShadowDistance:Display
 constexpr uintptr_t kRvaInteriorDist     = 0x00ED0704;  // fInteriorShadowDistance:Display
 constexpr uintptr_t kRvaShadowBlur       = 0x00ED06E8;  // iBlurDeferredShadowMask:Display
 constexpr uintptr_t kRvaShadowsOnGrass   = 0x00ECF90C;  // bShadowsOnGrass:Display
 constexpr uintptr_t kRvaSunUpdateTime    = 0x00ED071C;  // fSunShadowUpdateTime:Display
-// Verified directly in TESV.exe 1.9.32.0 (vtbl=0x0107AD08):
 constexpr uintptr_t kRvaLodObjects       = 0x00E3E51C;  // fLODFadeOutMultObjects:LOD
 constexpr uintptr_t kRvaLodItems         = 0x00E3E510;  // fLODFadeOutMultItems:LOD
 constexpr uintptr_t kRvaLodActors        = 0x00E3E504;  // fLODFadeOutMultActors:LOD
 constexpr uintptr_t kRvaGrassFade        = 0x00E403C4;  // fGrassStartFadeDistance:Grass
 
+// Core shadow/LOD pointers
 TesvSetting* g_sDist = nullptr;
 TesvSetting* g_sIntDist = nullptr;
 TesvSetting* g_sBlur = nullptr;
@@ -48,6 +56,13 @@ TesvSetting* g_sLodObj = nullptr;
 TesvSetting* g_sLodItem = nullptr;
 TesvSetting* g_sLodAct = nullptr;
 TesvSetting* g_sGrassFade = nullptr;
+
+// Extended light & distance pointers (looked up dynamically via SettingCollectionList::Get_Internal)
+TesvSetting* g_sLightFade = nullptr;   // fLightLODStartFade:Display
+TesvSetting* g_sSpecFade = nullptr;    // fSpecularityLODStartFade:Display
+TesvSetting* g_sShadowLod = nullptr;   // fShadowLODStartFade:Display
+TesvSetting* g_sMeshLod1 = nullptr;    // fMeshLODLevel1FadeDist:Display
+TesvSetting* g_sMeshLod2 = nullptr;    // fMeshLODLevel2FadeDist:Display
 
 bool g_capturedBaseline = false;
 float g_baseDist = 2500.0f;
@@ -59,6 +74,11 @@ float g_baseLodObj = 5.0f;
 float g_baseLodItem = 3.0f;
 float g_baseLodAct = 6.0f;
 float g_baseGrassFade = 0.0f;
+float g_baseLightFade = 3500.0f;
+float g_baseSpecFade = 1000.0f;
+float g_baseShadowLod = 1000.0f;
+float g_baseMeshLod1 = 4096.0f;
+float g_baseMeshLod2 = 3072.0f;
 
 bool g_ownDist = true;
 bool g_ownIntDist = true;
@@ -69,6 +89,12 @@ bool g_ownLodObj = true;
 bool g_ownLodItem = true;
 bool g_ownLodAct = true;
 bool g_ownGrassFade = true;
+bool g_ownLightFade = true;
+bool g_ownSpecFade = true;
+bool g_ownShadowLod = true;
+bool g_ownMeshLod1 = true;
+bool g_ownMeshLod2 = true;
+
 float g_lastDist = 0.0f;
 float g_lastIntDist = 0.0f;
 int32_t g_lastBlur = 0;
@@ -78,6 +104,11 @@ float g_lastLodObj = 5.0f;
 float g_lastLodItem = 3.0f;
 float g_lastLodAct = 6.0f;
 float g_lastGrassFade = 0.0f;
+float g_lastLightFade = 3500.0f;
+float g_lastSpecFade = 1000.0f;
+float g_lastShadowLod = 1000.0f;
+float g_lastMeshLod1 = 4096.0f;
+float g_lastMeshLod2 = 3072.0f;
 
 int g_appliedTier = -1;
 int g_pendingTier = 0;
@@ -99,8 +130,47 @@ TesvSetting* VerifySetting(uintptr_t rva, const char* expectedName) {
     }
 }
 
+TesvSetting* LookupSettingByName(const char* key) {
+    __try {
+        auto* iniPtr = reinterpret_cast<void**>(g_exe + kRvaIniCollection);
+        auto* prefPtr = reinterpret_cast<void**>(g_exe + kRvaIniPrefColl);
+        auto getFn = reinterpret_cast<SettingGetFn>(g_exe + kRvaSettingGetInt);
+        if (!getFn) return nullptr;
+        TesvSetting* s = nullptr;
+        if (iniPtr && *iniPtr) getFn(*iniPtr, key, &s);
+        if (!s && prefPtr && *prefPtr) getFn(*prefPtr, key, &s);
+        if (s && s->name && std::strcmp(s->name, key) == 0) return s;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return nullptr;
+}
+
+void ApplyFloatSetting(TesvSetting* s, bool& own, float& last, float target, float tol, const char* label) {
+    if (!s || !own) return;
+    if (g_appliedTier >= 0 && std::fabs(s->data.f - last) > tol) {
+        own = false;
+        Line("[FastShadows] %s changed externally -> relinquishing", label);
+        return;
+    }
+    s->data.f = target;
+    last = target;
+}
+
+float ScaleFloor(float base, float mult, float floorVal) {
+    if (base <= floorVal) return base;
+    const float scaled = base * mult;
+    return (scaled < floorVal) ? floorVal : scaled;
+}
+
 void CaptureBaselineIfReady() {
     if (g_capturedBaseline) return;
+    // Lazy-resolve runtime light/distance settings once collections are initialized
+    if (!g_sLightFade) g_sLightFade = LookupSettingByName("fLightLODStartFade:Display");
+    if (!g_sSpecFade)  g_sSpecFade  = LookupSettingByName("fSpecularityLODStartFade:Display");
+    if (!g_sShadowLod) g_sShadowLod = LookupSettingByName("fShadowLODStartFade:Display");
+    if (!g_sMeshLod1)  g_sMeshLod1  = LookupSettingByName("fMeshLODLevel1FadeDist:Display");
+    if (!g_sMeshLod2)  g_sMeshLod2  = LookupSettingByName("fMeshLODLevel2FadeDist:Display");
+
     __try {
         if (g_sDist && std::isfinite(g_sDist->data.f) && g_sDist->data.f >= 256.0f && g_sDist->data.f <= 32768.0f)
             g_baseDist = g_sDist->data.f;
@@ -120,6 +190,17 @@ void CaptureBaselineIfReady() {
             g_baseLodAct = g_sLodAct->data.f;
         if (g_sGrassFade && std::isfinite(g_sGrassFade->data.f) && g_sGrassFade->data.f >= 0.0f && g_sGrassFade->data.f <= 32768.0f)
             g_baseGrassFade = g_sGrassFade->data.f;
+        if (g_sLightFade && std::isfinite(g_sLightFade->data.f) && g_sLightFade->data.f >= 100.0f && g_sLightFade->data.f <= 32768.0f)
+            g_baseLightFade = g_sLightFade->data.f;
+        if (g_sSpecFade && std::isfinite(g_sSpecFade->data.f) && g_sSpecFade->data.f >= 100.0f && g_sSpecFade->data.f <= 32768.0f)
+            g_baseSpecFade = g_sSpecFade->data.f;
+        if (g_sShadowLod && std::isfinite(g_sShadowLod->data.f) && g_sShadowLod->data.f >= 100.0f && g_sShadowLod->data.f <= 32768.0f)
+            g_baseShadowLod = g_sShadowLod->data.f;
+        if (g_sMeshLod1 && std::isfinite(g_sMeshLod1->data.f) && g_sMeshLod1->data.f >= 100.0f && g_sMeshLod1->data.f <= 32768.0f)
+            g_baseMeshLod1 = g_sMeshLod1->data.f;
+        if (g_sMeshLod2 && std::isfinite(g_sMeshLod2->data.f) && g_sMeshLod2->data.f >= 100.0f && g_sMeshLod2->data.f <= 32768.0f)
+            g_baseMeshLod2 = g_sMeshLod2->data.f;
+
         g_lastDist = g_baseDist;
         g_lastIntDist = g_baseIntDist;
         g_lastBlur = g_baseBlur;
@@ -129,15 +210,26 @@ void CaptureBaselineIfReady() {
         g_lastLodItem = g_baseLodItem;
         g_lastLodAct = g_baseLodAct;
         g_lastGrassFade = g_baseGrassFade;
+        g_lastLightFade = g_baseLightFade;
+        g_lastSpecFade = g_baseSpecFade;
+        g_lastShadowLod = g_baseShadowLod;
+        g_lastMeshLod1 = g_baseMeshLod1;
+        g_lastMeshLod2 = g_baseMeshLod2;
+
         g_capturedBaseline = true;
-        Line("[FastShadows] Baseline captured (dist=%.0f intDist=%.0f blur=%d grass=%d sunUpd=%.2f objLod=%.2f itemLod=%.2f actLod=%.2f grassFade=%.0f)",
-             g_baseDist, g_baseIntDist, static_cast<int>(g_baseBlur), static_cast<int>(g_baseGrass),
-             g_baseSunUpd, g_baseLodObj, g_baseLodItem, g_baseLodAct, g_baseGrassFade);
+        Line("[FastShadows] Baseline (dist=%.0f blur=%d grass=%d sun=%.2f obj=%.1f item=%.1f act=%.1f grassF=%.0f lightF=%.0f specF=%.0f shLod=%.0f mesh=%.0f/%.0f)",
+             g_baseDist, static_cast<int>(g_baseBlur), static_cast<int>(g_baseGrass), g_baseSunUpd,
+             g_baseLodObj, g_baseLodItem, g_baseLodAct, g_baseGrassFade,
+             g_sLightFade ? g_baseLightFade : -1.0f,
+             g_sSpecFade ? g_baseSpecFade : -1.0f,
+             g_sShadowLod ? g_baseShadowLod : -1.0f,
+             g_sMeshLod1 ? g_baseMeshLod1 : -1.0f,
+             g_sMeshLod2 ? g_baseMeshLod2 : -1.0f);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
 
-void ApplyTierValues(int tier) {
+void ApplyTierValues(int tier, const char* reason) {
     float targetDist = g_baseDist;
     float targetIntDist = g_baseIntDist;
     int32_t targetBlur = g_baseBlur;
@@ -147,74 +239,63 @@ void ApplyTierValues(int tier) {
     float targetLodItem = g_baseLodItem;
     float targetLodAct = g_baseLodAct;
     float targetGrassFade = g_baseGrassFade;
+    float targetLightFade = g_baseLightFade;
+    float targetSpecFade = g_baseSpecFade;
+    float targetShadowLod = g_baseShadowLod;
+    float targetMeshLod1 = g_baseMeshLod1;
+    float targetMeshLod2 = g_baseMeshLod2;
 
     if (tier == 1) {
-        // MED: trim shadow distance, soften blur cost, calm sun shadow updates, APG mild LOD fade.
-        const float scaled = g_baseDist * 0.72f;
-        targetDist = (scaled < 1200.0f) ? ((g_baseDist < 1200.0f) ? g_baseDist : 1200.0f) : scaled;
-        const float intScaled = g_baseIntDist * 0.75f;
-        targetIntDist = (intScaled < 1200.0f) ? ((g_baseIntDist < 1200.0f) ? g_baseIntDist : 1200.0f) : intScaled;
+        // MED: moderate sprint / light crowd / minor FPS dip
+        targetDist      = ScaleFloor(g_baseDist, 0.70f, 1100.0f);
+        targetIntDist   = ScaleFloor(g_baseIntDist, 0.72f, 1100.0f);
         if (targetBlur > 2) targetBlur = 2;
         if (targetSunUpd < 1.50f) targetSunUpd = 1.50f;
-        if (g_baseLodObj > 3.0f) {
-            const float oScaled = g_baseLodObj * 0.90f;
-            targetLodObj = (oScaled < 3.0f) ? 3.0f : oScaled;
-        }
-        if (g_baseLodAct > 3.0f) {
-            const float aScaled = g_baseLodAct * 0.85f;
-            targetLodAct = (aScaled < 3.0f) ? 3.0f : aScaled;
-        }
-        if (g_baseGrassFade > 1500.0f) {
-            const float gScaled = g_baseGrassFade * 0.80f;
-            targetGrassFade = (gScaled < 1500.0f) ? 1500.0f : gScaled;
-        }
-    } else if (tier >= 2) {
-        // MASS / sprint / gallop: stronger trim while preserving nearby shadows and combat clarity.
-        const float scaled = g_baseDist * 0.50f;
-        targetDist = (scaled < 900.0f) ? ((g_baseDist < 900.0f) ? g_baseDist : 900.0f) : scaled;
-        const float intScaled = g_baseIntDist * 0.55f;
-        targetIntDist = (intScaled < 900.0f) ? ((g_baseIntDist < 900.0f) ? g_baseIntDist : 900.0f) : intScaled;
+        targetLodObj    = ScaleFloor(g_baseLodObj, 0.85f, 3.0f);
+        targetLodAct    = ScaleFloor(g_baseLodAct, 0.82f, 3.0f);
+        targetGrassFade = ScaleFloor(g_baseGrassFade, 0.75f, 1200.0f);
+        targetLightFade = ScaleFloor(g_baseLightFade, 0.75f, 800.0f);
+        targetSpecFade  = ScaleFloor(g_baseSpecFade, 0.70f, 400.0f);
+        targetShadowLod = ScaleFloor(g_baseShadowLod, 0.75f, 500.0f);
+        targetMeshLod1  = ScaleFloor(g_baseMeshLod1, 0.80f, 1500.0f);
+        targetMeshLod2  = ScaleFloor(g_baseMeshLod2, 0.80f, 1000.0f);
+    } else if (tier == 2) {
+        // HIGH: fast running / heavy combat
+        targetDist      = ScaleFloor(g_baseDist, 0.45f, 700.0f);
+        targetIntDist   = ScaleFloor(g_baseIntDist, 0.50f, 750.0f);
         if (targetBlur > 1) targetBlur = 1;
-        targetGrass = 0;
-        if (targetSunUpd < 2.50f) targetSunUpd = 2.50f;
-        if (g_baseLodObj > 3.0f) {
-            const float oScaled = g_baseLodObj * 0.78f;
-            targetLodObj = (oScaled < 3.0f) ? 3.0f : oScaled;
-        }
-        if (g_baseLodItem > 2.0f) {
-            const float iScaled = g_baseLodItem * 0.85f;
-            targetLodItem = (iScaled < 2.0f) ? 2.0f : iScaled;
-        }
-        if (g_baseLodAct > 3.0f) {
-            const float aScaled = g_baseLodAct * 0.70f;
-            targetLodAct = (aScaled < 3.0f) ? 3.0f : aScaled;
-        }
-        if (g_baseGrassFade > 1500.0f) {
-            const float gScaled = g_baseGrassFade * 0.55f;
-            targetGrassFade = (gScaled < 1500.0f) ? 1500.0f : gScaled;
-        }
+        targetGrass     = 0;
+        if (targetSunUpd < 3.00f) targetSunUpd = 3.00f;
+        targetLodObj    = ScaleFloor(g_baseLodObj, 0.65f, 2.5f);
+        targetLodItem   = ScaleFloor(g_baseLodItem, 0.70f, 2.0f);
+        targetLodAct    = ScaleFloor(g_baseLodAct, 0.60f, 2.5f);
+        targetGrassFade = ScaleFloor(g_baseGrassFade, 0.45f, 800.0f);
+        targetLightFade = ScaleFloor(g_baseLightFade, 0.45f, 500.0f);
+        targetSpecFade  = ScaleFloor(g_baseSpecFade, 0.40f, 300.0f);
+        targetShadowLod = ScaleFloor(g_baseShadowLod, 0.45f, 350.0f);
+        targetMeshLod1  = ScaleFloor(g_baseMeshLod1, 0.55f, 1000.0f);
+        targetMeshLod2  = ScaleFloor(g_baseMeshLod2, 0.55f, 700.0f);
+    } else if (tier >= 3) {
+        // EXTREME: very high speed burst / massive combat / severe FPS drop
+        targetDist      = ScaleFloor(g_baseDist, 0.25f, 350.0f);
+        targetIntDist   = ScaleFloor(g_baseIntDist, 0.30f, 400.0f);
+        targetBlur      = 0;
+        targetGrass     = 0;
+        if (targetSunUpd < 5.00f) targetSunUpd = 5.00f;
+        targetLodObj    = ScaleFloor(g_baseLodObj, 0.50f, 2.0f);
+        targetLodItem   = ScaleFloor(g_baseLodItem, 0.50f, 1.5f);
+        targetLodAct    = ScaleFloor(g_baseLodAct, 0.45f, 2.0f);
+        targetGrassFade = 0.0f;  // cut grass completely during extreme speed/combat bursts
+        targetLightFade = ScaleFloor(g_baseLightFade, 0.25f, 300.0f);
+        targetSpecFade  = ScaleFloor(g_baseSpecFade, 0.20f, 250.0f);
+        targetShadowLod = ScaleFloor(g_baseShadowLod, 0.25f, 300.0f);
+        targetMeshLod1  = ScaleFloor(g_baseMeshLod1, 0.35f, 700.0f);
+        targetMeshLod2  = ScaleFloor(g_baseMeshLod2, 0.35f, 500.0f);
     }
 
-    // APG-style ownership check: if another mod changed a setting live, relinquish it for this session.
     __try {
-        if (g_sDist && g_ownDist) {
-            if (g_appliedTier >= 0 && std::fabs(g_sDist->data.f - g_lastDist) > 1.0f) {
-                g_ownDist = false;
-                Line("[FastShadows] fShadowDistance changed externally -> relinquishing");
-            } else {
-                g_sDist->data.f = targetDist;
-                g_lastDist = targetDist;
-            }
-        }
-        if (g_sIntDist && g_ownIntDist) {
-            if (g_appliedTier >= 0 && std::fabs(g_sIntDist->data.f - g_lastIntDist) > 1.0f) {
-                g_ownIntDist = false;
-                Line("[FastShadows] fInteriorShadowDistance changed externally -> relinquishing");
-            } else {
-                g_sIntDist->data.f = targetIntDist;
-                g_lastIntDist = targetIntDist;
-            }
-        }
+        ApplyFloatSetting(g_sDist, g_ownDist, g_lastDist, targetDist, 1.0f, "fShadowDistance");
+        ApplyFloatSetting(g_sIntDist, g_ownIntDist, g_lastIntDist, targetIntDist, 1.0f, "fInteriorShadowDistance");
         if (g_sBlur && g_ownBlur) {
             if (g_appliedTier >= 0 && g_sBlur->data.i != g_lastBlur) {
                 g_ownBlur = false;
@@ -233,51 +314,16 @@ void ApplyTierValues(int tier) {
                 g_lastGrass = targetGrass;
             }
         }
-        if (g_sSunUpd && g_ownSunUpd) {
-            if (g_appliedTier >= 0 && std::fabs(g_sSunUpd->data.f - g_lastSunUpd) > 0.01f) {
-                g_ownSunUpd = false;
-                Line("[FastShadows] fSunShadowUpdateTime changed externally -> relinquishing");
-            } else {
-                g_sSunUpd->data.f = targetSunUpd;
-                g_lastSunUpd = targetSunUpd;
-            }
-        }
-        if (g_sLodObj && g_ownLodObj) {
-            if (g_appliedTier >= 0 && std::fabs(g_sLodObj->data.f - g_lastLodObj) > 0.05f) {
-                g_ownLodObj = false;
-                Line("[FastShadows] fLODFadeOutMultObjects changed externally -> relinquishing");
-            } else {
-                g_sLodObj->data.f = targetLodObj;
-                g_lastLodObj = targetLodObj;
-            }
-        }
-        if (g_sLodItem && g_ownLodItem) {
-            if (g_appliedTier >= 0 && std::fabs(g_sLodItem->data.f - g_lastLodItem) > 0.05f) {
-                g_ownLodItem = false;
-                Line("[FastShadows] fLODFadeOutMultItems changed externally -> relinquishing");
-            } else {
-                g_sLodItem->data.f = targetLodItem;
-                g_lastLodItem = targetLodItem;
-            }
-        }
-        if (g_sLodAct && g_ownLodAct) {
-            if (g_appliedTier >= 0 && std::fabs(g_sLodAct->data.f - g_lastLodAct) > 0.05f) {
-                g_ownLodAct = false;
-                Line("[FastShadows] fLODFadeOutMultActors changed externally -> relinquishing");
-            } else {
-                g_sLodAct->data.f = targetLodAct;
-                g_lastLodAct = targetLodAct;
-            }
-        }
-        if (g_sGrassFade && g_ownGrassFade) {
-            if (g_appliedTier >= 0 && std::fabs(g_sGrassFade->data.f - g_lastGrassFade) > 10.0f) {
-                g_ownGrassFade = false;
-                Line("[FastShadows] fGrassStartFadeDistance changed externally -> relinquishing");
-            } else {
-                g_sGrassFade->data.f = targetGrassFade;
-                g_lastGrassFade = targetGrassFade;
-            }
-        }
+        ApplyFloatSetting(g_sSunUpd, g_ownSunUpd, g_lastSunUpd, targetSunUpd, 0.01f, "fSunShadowUpdateTime");
+        ApplyFloatSetting(g_sLodObj, g_ownLodObj, g_lastLodObj, targetLodObj, 0.05f, "fLODFadeOutMultObjects");
+        ApplyFloatSetting(g_sLodItem, g_ownLodItem, g_lastLodItem, targetLodItem, 0.05f, "fLODFadeOutMultItems");
+        ApplyFloatSetting(g_sLodAct, g_ownLodAct, g_lastLodAct, targetLodAct, 0.05f, "fLODFadeOutMultActors");
+        ApplyFloatSetting(g_sGrassFade, g_ownGrassFade, g_lastGrassFade, targetGrassFade, 10.0f, "fGrassStartFadeDistance");
+        ApplyFloatSetting(g_sLightFade, g_ownLightFade, g_lastLightFade, targetLightFade, 10.0f, "fLightLODStartFade");
+        ApplyFloatSetting(g_sSpecFade, g_ownSpecFade, g_lastSpecFade, targetSpecFade, 10.0f, "fSpecularityLODStartFade");
+        ApplyFloatSetting(g_sShadowLod, g_ownShadowLod, g_lastShadowLod, targetShadowLod, 10.0f, "fShadowLODStartFade");
+        ApplyFloatSetting(g_sMeshLod1, g_ownMeshLod1, g_lastMeshLod1, targetMeshLod1, 10.0f, "fMeshLODLevel1FadeDist");
+        ApplyFloatSetting(g_sMeshLod2, g_ownMeshLod2, g_lastMeshLod2, targetMeshLod2, 10.0f, "fMeshLODLevel2FadeDist");
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 
@@ -288,21 +334,22 @@ void ApplyTierValues(int tier) {
     g_fsCurSunUpd = targetSunUpd;
     g_appliedTier = tier;
 
-    const char* name = (tier >= 2) ? "MASS" : (tier == 1 ? "MED" : "NORMAL");
-    Line("[FastShadows] Tier -> %s (dist=%.0f intDist=%.0f blur=%d grass=%d sunUpd=%.2f objLod=%.2f itemLod=%.2f actLod=%.2f grassFade=%.0f)",
-         name, targetDist, targetIntDist, g_fsCurBlur, g_fsCurGrass, targetSunUpd, targetLodObj, targetLodItem, targetLodAct, targetGrassFade);
+    const char* name = (tier >= 3) ? "EXTREME" : (tier == 2 ? "HIGH" : (tier == 1 ? "MED" : "NORMAL"));
+    Line("[FastShadows] Tier -> %s (%s | spd=%.0f combat=%ld fps=%.1f | dist=%.0f blur=%d grassF=%.0f lightF=%.0f obj=%.1f act=%.1f)",
+         name, reason ? reason : "auto", g_crowdPlayerSpeed, g_crowdCombatActors, g_emaFps,
+         targetDist, g_fsCurBlur, targetGrassFade, targetLightFade, targetLodObj, targetLodAct);
 }
 
 }  // namespace
 
 void InstallFastShadows() {
     g_fastShadowsOn = Ini("FastShadows", 1) != 0;
-    g_sDist    = VerifySetting(kRvaShadowDist, "fShadowDistance:Display");
-    g_sIntDist = VerifySetting(kRvaInteriorDist, "fInteriorShadowDistance:Display");
-    g_sBlur    = VerifySetting(kRvaShadowBlur, "iBlurDeferredShadowMask:Display");
-    g_sGrass   = VerifySetting(kRvaShadowsOnGrass, "bShadowsOnGrass:Display");
-    g_sSunUpd  = VerifySetting(kRvaSunUpdateTime, "fSunShadowUpdateTime:Display");
-    g_sLodObj  = VerifySetting(kRvaLodObjects, "fLODFadeOutMultObjects:LOD");
+    g_sDist      = VerifySetting(kRvaShadowDist, "fShadowDistance:Display");
+    g_sIntDist   = VerifySetting(kRvaInteriorDist, "fInteriorShadowDistance:Display");
+    g_sBlur      = VerifySetting(kRvaShadowBlur, "iBlurDeferredShadowMask:Display");
+    g_sGrass     = VerifySetting(kRvaShadowsOnGrass, "bShadowsOnGrass:Display");
+    g_sSunUpd    = VerifySetting(kRvaSunUpdateTime, "fSunShadowUpdateTime:Display");
+    g_sLodObj    = VerifySetting(kRvaLodObjects, "fLODFadeOutMultObjects:LOD");
     g_sLodItem   = VerifySetting(kRvaLodItems, "fLODFadeOutMultItems:LOD");
     g_sLodAct    = VerifySetting(kRvaLodActors, "fLODFadeOutMultActors:LOD");
     g_sGrassFade = VerifySetting(kRvaGrassFade, "fGrassStartFadeDistance:Grass");
@@ -323,13 +370,13 @@ void InstallFastShadows() {
 void UpdateFastShadows(int crowdTier, float fps) {
     const DWORD nowMs = GetTickCount();
     if (IsGameLikelyPaused(nowMs)) return;
-    if (g_lastUpdateMs != 0 && (nowMs - g_lastUpdateMs) < 250u) return;
+    if (g_lastUpdateMs != 0 && (nowMs - g_lastUpdateMs) < 200u) return;
     g_lastUpdateMs = nowMs;
 
     if (!g_sDist && !g_sBlur && !g_sGrass && !g_sSunUpd) return;
     CaptureBaselineIfReady();
 
-    // Poll physical RAM load at most every 2s (APG-inspired early memory pressure signal for LE D3D9).
+    // Poll physical RAM load at most every 2s.
     if (g_lastMemPollMs == 0 || (nowMs - g_lastMemPollMs) >= 2000u) {
         g_lastMemPollMs = nowMs;
         MEMORYSTATUSEX ms{};
@@ -340,61 +387,74 @@ void UpdateFastShadows(int crowdTier, float fps) {
     }
 
     if (!g_fastShadowsOn) {
-        if (g_appliedTier != 0) ApplyTierValues(0);
+        if (g_appliedTier != 0) ApplyTierValues(0, "disabled");
         return;
     }
 
-    // Smooth live FPS with EMA (alpha=0.20) so single-frame spikes never thrash shadow tiers.
+    // Smooth live FPS with EMA (alpha=0.25) so single-frame spikes never thrash tiers.
     if (fps > 1.0f && fps < 240.0f) {
-        g_emaFps = (g_emaFps <= 0.1f) ? fps : (g_emaFps * 0.80f + fps * 0.20f);
+        g_emaFps = (g_emaFps <= 0.1f) ? fps : (g_emaFps * 0.75f + fps * 0.25f);
     }
     const float sFps = (g_emaFps > 0.1f) ? g_emaFps : fps;
-
-    // Decide desired tier from CrowdEngine tier + smoothed FPS with wide hysteresis deadband.
-    int desired = crowdTier;
-    if (g_appliedTier >= 2) {
-        if (sFps > 1.0f && sFps < 25.0f && desired < 2) desired = 2;
-        else if (sFps >= 25.0f && sFps < 32.0f && desired < 1) desired = 1;
-    } else if (g_appliedTier == 1) {
-        if (sFps > 1.0f && sFps < 20.0f && desired < 2) desired = 2;
-        else if (sFps >= 20.0f && sFps < 32.0f && desired < 1) desired = 1;
-    } else {
-        if (sFps > 1.0f && sFps < 20.0f && desired < 2) desired = 2;
-        else if (sFps >= 20.0f && sFps < 26.0f && desired < 1) desired = 1;
-    }
-
-    // Memory pressure floor (mirrors APG's VRAM pressure + slow frame rule using system RAM load on LE).
-    if (g_lastMemLoadPct >= 90u && sFps > 1.0f && sFps < 30.0f && desired < 1) {
-        desired = 1;
-    }
-
-    // Velocity-Aware Throttling: temporarily tighten shadow/LOD tier when sprinting or galloping to smooth cell borders.
     const float pSpeed = g_crowdPlayerSpeed;
-    if (pSpeed >= 520.0f && desired < 2) {
-        desired = 2;
-    } else if (pSpeed >= 340.0f && desired < 1) {
-        desired = 1;
+    const LONG combatA = g_crowdCombatActors;
+
+    // 1. Decide desired tier from real speed, heavy combat, crowd density, FPS, and RAM pressure.
+    int desired = crowdTier;
+    const char* reason = "crowd";
+
+    // FPS-based floor with hysteresis
+    if (sFps > 1.0f && sFps < 16.0f && desired < 3) {
+        desired = 3; reason = "fps-crit";
+    } else if (sFps > 1.0f && sFps < 20.0f && desired < 2) {
+        desired = 2; reason = "fps-low";
+    } else if (g_appliedTier >= 2 && sFps < 28.0f && desired < 1) {
+        desired = 1; reason = "fps-hold";
+    } else if (sFps > 1.0f && sFps < 26.0f && desired < 1) {
+        desired = 1; reason = "fps-dip";
     }
 
-    const bool globalCooldownDone = (g_appliedTier < 0) || (g_lastAnySwitchMs == 0) || ((nowMs - g_lastAnySwitchMs) >= 12000u);
+    // Heavy combat escalation
+    if ((combatA >= 7 || (combatA >= 4 && sFps > 1.0f && sFps < 22.0f)) && desired < 3) {
+        desired = 3; reason = "heavy-combat";
+    } else if (combatA >= 4 && desired < 2) {
+        desired = 2; reason = "combat";
+    }
+
+    // Real character speed escalation (units/sec: walk~110, run~370, sprint~500+, boosted>700)
+    if (pSpeed >= 700.0f && desired < 3) {
+        desired = 3; reason = "speed-extreme";
+    } else if (pSpeed >= 480.0f && desired < 2) {
+        desired = 2; reason = "speed-high";
+    } else if (pSpeed >= 300.0f && desired < 1) {
+        desired = 1; reason = "speed-med";
+    }
+
+    // Memory pressure floor
+    if (g_lastMemLoadPct >= 90u && sFps > 1.0f && sFps < 30.0f && desired < 1) {
+        desired = 1; reason = "ram-pressure";
+    }
+
+    // Fast escalation (1000ms cooldown) vs gentle recovery (6000ms cooldown per step).
     if (desired > g_appliedTier) {
-        // Escalate immediately from initial state or severe drop; otherwise honor global cooldown.
-        if (globalCooldownDone || (g_appliedTier == 0 && desired >= 2)) {
+        const bool escalateReady = (g_appliedTier < 0) || (g_lastAnySwitchMs == 0) ||
+                                   ((nowMs - g_lastAnySwitchMs) >= 1000u) ||
+                                   (desired >= 3 && g_appliedTier < 2);
+        if (escalateReady) {
             g_pendingTier = desired;
             g_lastTierChangeMs = nowMs;
             g_lastAnySwitchMs = nowMs;
-            ApplyTierValues(desired);
+            ApplyTierValues(desired, reason);
         }
     } else if (desired < g_appliedTier) {
-        // APG-style smooth recovery: step up only one tier at a time after sustained headroom.
         const int stepTarget = g_appliedTier - 1;
         if (g_pendingTier != stepTarget) {
             g_pendingTier = stepTarget;
             g_lastTierChangeMs = nowMs;
-        } else if (globalCooldownDone && (nowMs - g_lastTierChangeMs) >= 10000u) {
+        } else if ((nowMs - g_lastTierChangeMs) >= 6000u) {
             g_lastTierChangeMs = nowMs;
             g_lastAnySwitchMs = nowMs;
-            ApplyTierValues(stepTarget);
+            ApplyTierValues(stepTarget, "recover");
         }
     } else {
         g_pendingTier = desired;

@@ -106,7 +106,7 @@ int g_qTail = 0;
 int g_qCount = 0;
 float g_unloadBudgetMs = 2.5f;
 int g_maxUnloadsPerFrame = 3;
-int g_burstQueueThreshold = 32;
+int g_burstQueueThreshold = 16;
 float g_burstBudgetMs = 8.0f;
 int g_burstMaxUnloads = 16;
 
@@ -345,10 +345,24 @@ int DrainUnloadQueue(bool flush) {
     const int depth = QueueDepth();
     if (depth <= 0) return 0;
 
+    // Adaptive cell-unload budget: drain faster when the player moves at high speed so queues never stall.
+    const float spd = g_crowdPlayerSpeed;
+    int dynThreshold = g_burstQueueThreshold;
+    int dynMaxCount = g_maxUnloadsPerFrame;
+    float dynBudgetMs = g_unloadBudgetMs;
+    if (spd >= 700.0f) {
+        dynThreshold = 4;
+        dynMaxCount = 10;
+        if (dynBudgetMs < 6.0f) dynBudgetMs = 6.0f;
+    } else if (spd >= 480.0f) {
+        dynThreshold = 8;
+        dynMaxCount = 6;
+        if (dynBudgetMs < 4.0f) dynBudgetMs = 4.0f;
+    }
     const int budgetCount = flush ? depth
-        : (depth >= g_burstQueueThreshold ? g_burstMaxUnloads : g_maxUnloadsPerFrame);
+        : (depth >= dynThreshold ? g_burstMaxUnloads : dynMaxCount);
     const float budgetMs = flush ? 1e9f
-        : (depth >= g_burstQueueThreshold ? g_burstBudgetMs : g_unloadBudgetMs);
+        : (depth >= dynThreshold ? g_burstBudgetMs : dynBudgetMs);
 
     LARGE_INTEGER start;
     QueryPerformanceCounter(&start);

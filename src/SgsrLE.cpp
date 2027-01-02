@@ -44,8 +44,9 @@ static const char kSgsrPsSource[] =
     "    float3 cb = tex2D(s0, uv + dv).rgb;\n"
     "    float3 avgC = 0.25 * (cl + cr + ct + cb);\n"
     "    float2 dCenter = uv - float2(0.5, 0.5);\n"
-    "    float edgeMask = saturate((length(dCenter) - 0.32) * 2.5);\n"
-    "    float blurAmt = edgeMask * edgeMask * c1.z;\n"
+    "    float distC = length(dCenter);\n"
+    "    float edgeMask = saturate((distC - 0.24) * 2.6);\n"
+    "    float blurAmt = saturate(edgeMask * edgeMask * c1.z);\n"
     "    float lc = Luma(cc);\n"
     "    float ll = Luma(cl);\n"
     "    float lr = Luma(cr);\n"
@@ -64,7 +65,18 @@ static const char kSgsrPsSource[] =
     "        float3 maxC = max(cc, max(max(cl, cr), max(ct, cb)));\n"
     "        sharpC = clamp(cc + lap * weight, minC, maxC);\n"
     "    }\n"
-    "    return float4(lerp(sharpC, avgC, blurAmt), 1.0);\n"
+    "    float3 outC = sharpC;\n"
+    "    if (blurAmt > 0.01) {\n"
+    "        float2 dir = dCenter / max(distC, 1e-4);\n"
+    "        float2 stepUv = dir * float2(c0.x, c0.y) * c1.w;\n"
+    "        float3 b1 = tex2D(s0, uv - stepUv).rgb;\n"
+    "        float3 b2 = tex2D(s0, uv + stepUv).rgb;\n"
+    "        float3 b3 = tex2D(s0, uv - stepUv * 2.0).rgb;\n"
+    "        float3 b4 = tex2D(s0, uv + stepUv * 2.0).rgb;\n"
+    "        float3 radialBlur = (cc + b1 + b2 + b3 + b4) * 0.2;\n"
+    "        outC = lerp(sharpC, radialBlur, blurAmt);\n"
+    "    }\n"
+    "    return float4(outC, 1.0);\n"
     "}\n";
 
 struct SgsrVertex {
@@ -75,6 +87,8 @@ constexpr DWORD kSgsrFvf = D3DFVF_XYZRHW | D3DFVF_TEX1;
 
 float g_sharpness = 0.50f;
 float g_edgeThreshold = 0.05f;
+float g_speedBlurStrength = 1.00f;
+float g_speedBlurStart = 320.0f;
 bool g_initialized = false;
 bool g_compileFailed = false;
 bool g_loggedLive = false;
@@ -184,10 +198,15 @@ void InitSgsr() {
     g_sgsrOn = Ini("SGSR", 1) != 0;
     const float sh = IniFloat("SGSRSharpness", 0.50f);
     const float et = IniFloat("SGSREdgeThreshold", 0.05f);
+    const float sbs = IniFloat("SGSRSpeedBlurStrength", 1.00f);
+    const float sbst = IniFloat("SGSRSpeedBlurStart", 320.0f);
     g_sharpness = (sh >= 0.0f && sh <= 2.0f) ? sh : 0.50f;
     g_edgeThreshold = (et >= 0.0f && et <= 0.50f) ? et : 0.05f;
+    g_speedBlurStrength = (sbs >= 0.0f && sbs <= 2.5f) ? sbs : 1.00f;
+    g_speedBlurStart = (sbst >= 150.0f && sbst <= 1500.0f) ? sbst : 320.0f;
     g_initialized = true;
-    Line("[SGSR] Init (on=%d sharpness=%.2f edge=%.3f)", g_sgsrOn ? 1 : 0, g_sharpness, g_edgeThreshold);
+    Line("[SGSR] Init (on=%d sharpness=%.2f edge=%.3f blurStr=%.2f blurStart=%.0f)",
+         g_sgsrOn ? 1 : 0, g_sharpness, g_edgeThreshold, g_speedBlurStrength, g_speedBlurStart);
 }
 
 void ResetSgsr() {
@@ -279,22 +298,25 @@ void ApplySgsrPass(void* devicePtr) {
         d->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
         d->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
 
-        // Zero-cost speed-reactive radial edge soften (reuses existing 4-tap neighborhood, smooth recovery when stopped).
+        // Speed-reactive radial peripheral blur (visible only when running fast; zero extra taps when idle/walking).
         static float s_speedBlur = 0.0f;
         const float spd = g_crowdPlayerSpeed;
         float targetBlur = 0.0f;
-        if (spd > 340.0f) {
-            targetBlur = (spd - 340.0f) / 220.0f;
+        if (g_speedBlurStrength > 0.01f && spd > g_speedBlurStart) {
+            targetBlur = (spd - g_speedBlurStart) / 300.0f;
+            if (targetBlur > 1.0f) targetBlur = 1.0f;
+            targetBlur *= g_speedBlurStrength;
             if (targetBlur > 1.0f) targetBlur = 1.0f;
         }
-        const float rate = (targetBlur > s_speedBlur) ? 0.12f : 0.04f;  // engage quickly, recover gently
+        const float rate = (targetBlur > s_speedBlur) ? 0.18f : 0.06f;  // engage quickly, recover gently
         s_speedBlur += (targetBlur - s_speedBlur) * rate;
         if (s_speedBlur < 0.005f) s_speedBlur = 0.0f;
+        const float blurRadiusPx = 1.5f + s_speedBlur * 4.0f;  // 1.5..5.5 texel radial streak
 
         const float invW = 1.0f / static_cast<float>(desc.Width);
         const float invH = 1.0f / static_cast<float>(desc.Height);
-        const float c0[4] = {invW, invH, g_sharpness, g_edgeThreshold};
-        const float c1[4] = {0.5f * invW, 0.5f * invH, s_speedBlur, 0.0f};
+        const float c0[4] = {invW, invH, g_sharpness * (1.0f - 0.35f * s_speedBlur), g_edgeThreshold};
+        const float c1[4] = {0.5f * invW, 0.5f * invH, s_speedBlur, blurRadiusPx};
         d->SetPixelShaderConstantF(0, c0, 1);
         d->SetPixelShaderConstantF(1, c1, 1);
 
